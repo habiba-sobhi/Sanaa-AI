@@ -4,7 +4,7 @@ Loads and validates environment variables using Pydantic Settings.
 """
 
 from functools import lru_cache
-from typing import Literal
+from typing import Literal, Optional
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -25,6 +25,11 @@ class Settings(BaseSettings):
     # Chat & Safety
     MAX_HISTORY_TURNS: int = 10
     SAFETY_STRICT_MODE: bool = True
+
+    # Admin authentication for protected knowledge-base endpoints.
+    # Leave unset (or empty) to disable admin-protected operations entirely.
+    # Never hardcode this value — configure it in .env on each deployment.
+    ADMIN_TOKEN: Optional[str] = None
 
     # Emergency Contacts Configuration
     DEFAULT_REGION: str = "EG"

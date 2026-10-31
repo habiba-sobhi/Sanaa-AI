@@ -189,3 +189,87 @@ class ResetSessionResponse(BaseModel):
 
     session_id: str
     message: str = "Conversation history cleared successfully."
+
+
+# ===========================================================================
+# Knowledge Base & RAG Schemas (Milestone 3)
+# ===========================================================================
+
+class DocumentMetadata(BaseModel):
+    """Metadata for an ingested technical manual."""
+
+    doc_id: str = Field(..., description="Unique 12-character document identifier")
+    filename: str = Field(..., description="Original filename without server path")
+    category: Optional[str] = Field(None, description="Trade or appliance category")
+    brand: Optional[str] = Field(None, description="Appliance brand")
+    appliance_type: Optional[str] = Field(None, description="Appliance subtype (e.g. Top Load, Front Load, No-Frost)")
+    model: Optional[str] = Field(None, description="Appliance model number or qualifier")
+    page_count: int = Field(..., description="Total pages extracted from document")
+    passage_count: int = Field(..., description="Number of indexed text chunks")
+    ingested_at: str = Field(..., description="ISO 8601 UTC timestamp of ingestion")
+
+
+class DocumentIngestResponse(BaseModel):
+    """Result of document upload and ingestion."""
+
+    success: bool = True
+    doc_id: str = Field(..., description="Assigned unique document identifier")
+    filename: str = Field(..., description="Original uploaded filename")
+    page_count: int = Field(..., description="Extracted page count")
+    passage_count: int = Field(..., description="Number of passages indexed")
+    message: str = Field(..., description="Status summary")
+
+
+class DocumentListResponse(BaseModel):
+    """List of all ingested documents in the knowledge base."""
+
+    documents: List[DocumentMetadata] = Field(default_factory=list)
+    total_count: int = Field(0, description="Total number of documents")
+    total_passages: int = Field(0, description="Total number of passages indexed")
+
+
+class DocumentDeleteResponse(BaseModel):
+    """Result of document removal."""
+
+    success: bool = True
+    doc_id: str
+    message: str
+
+
+class KnowledgeSearchRequest(BaseModel):
+    """Request schema for testing knowledge base retrieval directly."""
+
+    query: str = Field(
+        ...,
+        min_length=2,
+        max_length=1000,
+        description="Search query or symptom description",
+        examples=["فلتر الغسالة مسدود ومبتصرفش"],
+    )
+    top_k: int = Field(3, ge=1, le=10, description="Maximum number of passages to retrieve")
+    brand: Optional[str] = Field(None, description="Optional brand filter or boost")
+    model: Optional[str] = Field(None, description="Optional model filter or boost")
+
+
+class RetrievedPassageItem(BaseModel):
+    """Single retrieved passage with metadata and lexical relevance score."""
+
+    doc_id: str
+    filename: str
+    page: Optional[int] = None
+    text: str
+    relevance_score: float = Field(
+        ...,
+        description="TF-IDF cosine similarity score (0.0 to 1.0). Lexical overlap indicator; does not represent factual confidence.",
+    )
+    brand: Optional[str] = None
+    category: Optional[str] = None
+
+
+class KnowledgeSearchResponse(BaseModel):
+    """Response containing retrieved passages."""
+
+    query: str
+    passages: List[RetrievedPassageItem] = Field(default_factory=list)
+    total_results: int
+    note: str = "Relevance scores reflect TF-IDF lexical overlap, not factual certainty or diagnostic confirmation."

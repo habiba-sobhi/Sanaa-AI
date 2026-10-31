@@ -424,7 +424,9 @@ class SafetySanitizer:
         """Sanitizes text and actions to prevent unsafe physical DIY instructions."""
         dangerous_phrases = [
             "اشحن الفريون بنفسك",
+            "شحن الفريون بنفسك",
             "المس المكثف",
+            "لمس المكثف",
             "تجاوز الفيوز",
             "فك الضاغط باللحام",
             "touch the live wire",

@@ -5,13 +5,18 @@ LLM generation, output sanitization, and structured technician escalation.
 """
 
 import logging
-from typing import Optional
+from typing import Any, Dict, List, Optional
 
 from app.api.schemas import BookingPathway, ChatRequest, ChatResponse, HazardLevel
 from app.config import Settings, get_settings
 from app.core.escalation import EscalationEngine
 from app.core.memory import BaseSessionStorage, get_session_storage
 from app.core.prompts import SYSTEM_PROMPT
+from app.core.rag import (
+    KnowledgeRetriever,
+    build_rag_context_string,
+    get_retriever,
+)
 from app.core.safety import SafetyClassifier, SafetySanitizer
 from app.services.llm_service import BaseLLMService, get_llm_service, RateLimitExceededError
 
@@ -26,10 +31,12 @@ class ChatService:
         llm_service: Optional[BaseLLMService] = None,
         session_storage: Optional[BaseSessionStorage] = None,
         settings: Optional[Settings] = None,
+        retriever: Optional[KnowledgeRetriever] = None,
     ):
         self.settings = settings or get_settings()
         self.llm_service = llm_service or get_llm_service(self.settings)
         self.session_storage = session_storage or get_session_storage(self.settings.MAX_HISTORY_TURNS)
+        self.retriever = retriever if retriever is not None else get_retriever()
 
     def process_message(self, request: ChatRequest) -> ChatResponse:
         """Process an incoming user message through the verified execution order:
@@ -96,15 +103,49 @@ class ChatService:
             )
 
         # -------------------------------------------------------------------
-        # 4. Prepare Context & Call LLM Provider
+        # 4. RAG Knowledge Retrieval & Context Preparation (Non-emergencies only)
         # -------------------------------------------------------------------
+        retrieved_passages = []
+        if self.retriever and self.retriever.has_documents():
+            # Extract explicitly mentioned brand and model from user message + conversation history
+            all_convo_text = EscalationEngine._combine_conversation_text(user_text, history)
+            brand_hint = EscalationEngine._extract_brand(all_convo_text)
+            model_hint = EscalationEngine._extract_model(all_convo_text)
+
+            retrieved_passages = self.retriever.retrieve(
+                query=user_text,
+                top_k=3,
+                brand_filter=brand_hint,
+                model_filter=model_hint,
+            )
+
+        # Build prompt instruction and structured citations
+        sources: List[Dict[str, Any]] = []
+        if retrieved_passages:
+            rag_context_str = build_rag_context_string(retrieved_passages)
+            effective_system_instruction = f"{SYSTEM_PROMPT}\n\n{rag_context_str}"
+
+            # Deduplicate source citations by (document, page)
+            seen_sources = set()
+            for p in retrieved_passages:
+                source_key = (p.filename, p.page)
+                if source_key not in seen_sources:
+                    seen_sources.add(source_key)
+                    sources.append({
+                        "document": p.filename,
+                        "page": p.page,
+                        "section": p.category or None,
+                    })
+        else:
+            effective_system_instruction = SYSTEM_PROMPT
+
         current_context = list(history)
         current_context.append({"role": "user", "content": user_text})
 
         try:
             llm_result = self.llm_service.generate_chat_response(
                 messages=current_context,
-                system_instruction=SYSTEM_PROMPT,
+                system_instruction=effective_system_instruction,
             )
         except RateLimitExceededError as e:
             escalation_details = EscalationEngine.build_escalation(
@@ -214,5 +255,5 @@ class ChatService:
             escalate_to_technician=commercial_escalate,
             hazard_level=final_hazard,
             escalation_details=escalation_details,
-            sources=[],  # Preserved empty for Milestone 3 (RAG)
+            sources=sources,
         )

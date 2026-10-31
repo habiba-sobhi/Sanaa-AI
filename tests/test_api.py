@@ -98,7 +98,7 @@ def test_chat_flow_and_session_memory():
 
 
 def test_frontend_routes_served_successfully():
-    """Verify that frontend HTML, CSS, and JS endpoints return 200 OK with Figma elements."""
+    """Verify that frontend HTML, CSS, and JS endpoints return 200 OK with Figma elements and RAG modal."""
     from app.main import serve_chat_ui, serve_css, serve_js
 
     html_res = serve_chat_ui()
@@ -107,11 +107,20 @@ def test_frontend_routes_served_successfully():
     assert "صَنعة" in html_text
     assert "المساعد الذكي" in html_text
     assert "مساعد حل المشكلة" in html_text
+    assert "knowledgeModal" in html_text
+    assert "كتالوجات الصيانة" in html_text
 
     css_res = serve_css()
     assert css_res.status_code == 200
-    assert "Cairo" in css_res.body.decode("utf-8")
+    css_text = css_res.body.decode("utf-8")
+    assert "Cairo" in css_text
+    assert ".sources-details" in css_text
+    assert ".modal-dialog" in css_text
 
     js_res = serve_js()
     assert js_res.status_code == 200
-    assert "/api/v1/chat" in js_res.body.decode("utf-8")
+    js_text = js_res.body.decode("utf-8")
+    assert "/api/v1/chat" in js_text
+    assert "/api/v1/knowledge/ingest" in js_text
+    assert "/api/v1/knowledge/documents" in js_text
+    assert "/api/v1/knowledge/search" in js_text

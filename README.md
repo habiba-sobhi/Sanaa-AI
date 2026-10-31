@@ -24,13 +24,27 @@ python -m pip install --upgrade pip
 pip install -r requirements.txt
 ```
 
-### 3. Configure API Key
+### 3. Configure Environment & Security Keys
 
-Copy `.env.example` to `.env` and enter your Gemini API key:
+Copy `.env.example` to `.env`:
+
+```powershell
+cp .env.example .env
+```
+
+Edit `.env` and configure your keys:
 
 ```ini
+# Gemini API Key (Required for AI responses)
 GEMINI_API_KEY="your-actual-api-key-here"
+
+# Admin Secret Token (Required for Knowledge-Base Management)
+# Generate a strong 64-character hex secret:
+# python -c "import secrets; print(secrets.token_hex(32))"
+ADMIN_TOKEN="your-secure-random-admin-token"
 ```
+
+> **Security Note:** Never commit `.env` or hardcode `ADMIN_TOKEN` or `GEMINI_API_KEY` into frontend files or Git repositories. Both variables are strictly read from the environment at server runtime. If `ADMIN_TOKEN` is unset or empty, all knowledge base mutation endpoints are automatically disabled (HTTP 503).
 
 ### 4. Run the Development Server
 
@@ -55,9 +69,30 @@ pytest
 
 ## 📡 API Endpoints (for Sana'a Mobile & Web Frontend)
 
+### Public Endpoints (No Authentication Required)
+
 | Method | Endpoint | Description |
 | :--- | :--- | :--- |
-| `GET` | `/health` | Check service health and API key status |
-| `POST` | `/api/v1/chat` | Send a user query and receive structured maintenance advice |
+| `GET` | `/health` | Check service health and LLM provider status |
+| `POST` | `/api/v1/chat` | Send a troubleshooting query, run safety & RAG, receive structured guidance |
 | `GET` | `/api/v1/chat/history/{session_id}` | Retrieve history turns for an active session |
 | `POST` | `/api/v1/chat/reset` | Clear conversation history for a session |
+
+### Admin-Protected Knowledge-Base Endpoints (`X-Admin-Token` Header Required)
+
+All knowledge management operations require the `X-Admin-Token` request header matching the server's configured `ADMIN_TOKEN`.
+
+| Method | Endpoint | Description | Auth Requirement |
+| :--- | :--- | :--- | :--- |
+| `POST` | `/api/v1/knowledge/ingest` | Upload & chunk technical manual (PDF/TXT, max 10MB) | `X-Admin-Token` header |
+| `GET` | `/api/v1/knowledge/documents` | List indexed maintenance manuals & metadata | `X-Admin-Token` header |
+| `POST` | `/api/v1/knowledge/search` | Raw TF-IDF lexical search & relevance testing | `X-Admin-Token` header |
+| `DELETE` | `/api/v1/knowledge/documents/{doc_id}` | Remove manual and reindex vector store | `X-Admin-Token` header |
+
+#### Authentication Responses:
+- **`401 Unauthorized`**: Missing `X-Admin-Token` header.
+- **`403 Forbidden`**: Invalid or mismatched `X-Admin-Token` value.
+- **`503 Service Unavailable`**: `ADMIN_TOKEN` not configured in server environment.
+
+#### Web Interface Admin Authentication:
+In the web UI modal ("كتالوجات الصيانة"), administrators enter their token in the header key input. The token is held in the browser's `sessionStorage` for the duration of the session and is **never** hardcoded into HTML or JavaScript files. Regular chatbot users do not need or see this token.

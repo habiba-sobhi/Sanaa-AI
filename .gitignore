@@ -26,7 +26,14 @@ desktop.ini
 .vscode/
 .idea/
 
-# Local data & vector store (for future milestones)
+# Local data & RAG knowledge base storage (Milestone 3)
+data/documents/*
+!data/documents/.gitkeep
+data/index/*
+!data/index/.gitkeep
 data/vector_store/
 data/raw_documents/*
 !data/raw_documents/.gitkeep
+
+# Downloaded / temporary test PDFs and manuals in project root
+*.pdf
