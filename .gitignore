@@ -31,6 +31,8 @@ data/documents/*
 !data/documents/.gitkeep
 data/index/*
 !data/index/.gitkeep
+data/bookings/*
+!data/bookings/.gitkeep
 data/vector_store/
 data/raw_documents/*
 !data/raw_documents/.gitkeep

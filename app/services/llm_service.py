@@ -34,12 +34,16 @@ class BaseLLMService(ABC):
         self,
         messages: List[Dict[str, str]],
         system_instruction: str,
+        image_bytes: Optional[bytes] = None,
+        image_mime_type: Optional[str] = None,
     ) -> Dict[str, Any]:
         """Generate a structured response for a multi-turn conversation.
 
         Args:
             messages: List of turns [{"role": "user"|"model", "content": "..."}]
             system_instruction: The core prompt guiding persona and rules.
+            image_bytes: Optional raw bytes of user-uploaded appliance image.
+            image_mime_type: MIME type of the uploaded image (e.g. image/jpeg, image/png).
 
         Returns:
             Parsed dictionary matching ChatResponse fields.
@@ -50,7 +54,7 @@ class BaseLLMService(ABC):
 class GeminiLLMService(BaseLLMService):
     """Google Gemini adapter using the official google-genai SDK.
 
-    Primary Model: gemini-2.0-flash (fast, multimodal, Arabic dialect-aware)
+    Primary Model: gemini-flash-lite-latest (fast, multimodal, Arabic dialect-aware)
     Free Tier Limits: 15 RPM, 1,000,000 TPM, 1,500 RPD.
     """
 
@@ -76,8 +80,10 @@ class GeminiLLMService(BaseLLMService):
         self,
         messages: List[Dict[str, str]],
         system_instruction: str,
+        image_bytes: Optional[bytes] = None,
+        image_mime_type: Optional[str] = None,
     ) -> Dict[str, Any]:
-        """Generate response from Gemini with JSON output format."""
+        """Generate response from Gemini with JSON output format and optional image analysis."""
         if not self.is_configured:
             # Helpful fallback when the user hasn't entered their API key yet
             return {
@@ -86,6 +92,7 @@ class GeminiLLMService(BaseLLMService):
                 "safety_warning": None,
                 "escalate_to_technician": False,
                 "hazard_level": "SAFE",
+                "visual_analysis": None,
             }
 
         try:
@@ -94,12 +101,24 @@ class GeminiLLMService(BaseLLMService):
 
             # Format conversation contents for google-genai SDK
             contents = []
-            for msg in messages:
+            total_msgs = len(messages)
+            for i, msg in enumerate(messages):
                 role = "user" if msg["role"] == "user" else "model"
+                parts = [types.Part.from_text(text=msg["content"])]
+
+                # Attach image bytes to the latest user turn if provided
+                if role == "user" and i == total_msgs - 1 and image_bytes and image_mime_type:
+                    parts.append(
+                        types.Part.from_bytes(
+                            data=image_bytes,
+                            mime_type=image_mime_type,
+                        )
+                    )
+
                 contents.append(
                     types.Content(
                         role=role,
-                        parts=[types.Part.from_text(text=msg["content"])],
+                        parts=parts,
                     )
                 )
 
@@ -126,6 +145,7 @@ class GeminiLLMService(BaseLLMService):
                     "safety_warning": parsed.get("safety_warning"),
                     "escalate_to_technician": bool(parsed.get("escalate_to_technician", False)),
                     "hazard_level": parsed.get("hazard_level", "SAFE"),
+                    "visual_analysis": parsed.get("visual_analysis"),
                 }
             except json.JSONDecodeError:
                 return {
@@ -134,6 +154,7 @@ class GeminiLLMService(BaseLLMService):
                     "safety_warning": None,
                     "escalate_to_technician": False,
                     "hazard_level": "SAFE",
+                    "visual_analysis": None,
                 }
 
         except Exception as e:

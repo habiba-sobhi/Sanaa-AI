@@ -396,11 +396,11 @@ class SafetyClassifier:
             return MaintenanceCategory.PAINTING
 
         # Electrical keywords
-        if any(w in lower_text for w in ["سلك", "فيشة", "بريزة", "لمبة", "مفتاح كهربا", "نجفة", "قاطع", "wire", "plug", "socket"]):
+        if any(w in lower_text for w in ["سلك", "فيشة", "بريزة", "لمبة", "مفتاح كهربا", "نجفة", "قاطع", "كهرباء", "كهربا", "wire", "plug", "socket", "breaker"]):
             return MaintenanceCategory.ELECTRICAL
 
         # Gas / Plumbing keywords
-        if any(w in lower_text for w in ["سخان", "محبس", "ماسورة", "حنفية", "سباك", "غاز", "plumb", "heater", "faucet", "pipe"]):
+        if any(w in lower_text for w in ["سخان", "محبس", "ماسورة", "حنفية", "سباك", "غاز", "حوض", "صرف", "سيفون", "بلوعة", "تسريب مية", "plumb", "heater", "faucet", "pipe", "sink", "drain"]):
             return MaintenanceCategory.GAS_AND_PLUMBING
 
         # Check for general maintenance words

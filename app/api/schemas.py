@@ -14,6 +14,21 @@ class HazardLevel(str, Enum):
     CRITICAL = "CRITICAL"
 
 
+class UserRole(str, Enum):
+    """User operational role for dual-role assistance."""
+
+    CUSTOMER = "customer"
+    WORKER = "worker"
+
+
+class DocumentAudience(str, Enum):
+    """Access audience tier for indexed technical documents."""
+
+    SHARED = "shared"      # Accessible to both customers and technicians
+    CUSTOMER = "customer"  # Customer-oriented simplified guides/manuals
+    WORKER = "worker"      # Internal technical service manuals, wiring schematics
+
+
 class MaintenanceCategory(str, Enum):
     """Domain trade or conversational category."""
 
@@ -113,6 +128,43 @@ class EscalationDetails(BaseModel):
     )
 
 
+class VisualAnalysis(BaseModel):
+    """Structured observations extracted from user-uploaded appliance image."""
+
+    appliance_detected: Optional[str] = Field(None, description="Appliance type detected from image")
+    brand_detected: Optional[str] = Field(None, description="Appliance brand identified on unit or label")
+    model_detected: Optional[str] = Field(None, description="Model number or qualifier visible on sticker")
+    error_code_detected: Optional[str] = Field(None, description="Error code displayed on LED/digital panel")
+    visible_observations: List[str] = Field(
+        default_factory=list,
+        description="Definite physical observations (e.g. water leakage, rust, loose belt)",
+    )
+    possible_causes: List[str] = Field(
+        default_factory=list,
+        description="Tentative technical hypotheses for the visible problem",
+    )
+    safety_advisory: Optional[str] = Field(
+        None,
+        description="Safety notice warning user not to touch live parts or open sealed units",
+    )
+
+
+class RepairReport(BaseModel):
+    """Structured technician job report generated for worker role.
+
+    Must contain only verified technical observations and actions.
+    Never invents inspection results, parts, measurements, or outcomes.
+    """
+
+    symptoms: List[str] = Field(default_factory=list, description="Verified fault symptoms")
+    inspection_steps: List[str] = Field(default_factory=list, description="Inspection steps performed")
+    findings: List[str] = Field(default_factory=list, description="Technical findings or component status")
+    actions_taken: List[str] = Field(default_factory=list, description="Actions taken during service")
+    replaced_parts: List[str] = Field(default_factory=list, description="Replaced or required spare parts")
+    outcome: Optional[str] = Field(None, description="Current repair status (e.g. resolved, pending parts)")
+    technician_notes: Optional[str] = Field(None, description="Technical observations, precautions, or follow-up")
+
+
 class ChatRequest(BaseModel):
     """Incoming user chat message."""
 
@@ -133,6 +185,18 @@ class ChatRequest(BaseModel):
     language: Optional[str] = Field(
         "auto",
         description="Preferred response language ('ar', 'en', or 'auto')",
+    )
+    image_data: Optional[str] = Field(
+        None,
+        description="Optional base64-encoded image string or data URL (JPEG/PNG/WebP)",
+    )
+    image_mime_type: Optional[str] = Field(
+        None,
+        description="MIME type of the uploaded image (e.g. image/jpeg, image/png)",
+    )
+    user_role: UserRole = Field(
+        default=UserRole.CUSTOMER,
+        description="Operational role ('customer' or 'worker'). In production, this must be verified via trusted backend credentials.",
     )
 
 
@@ -165,6 +229,18 @@ class ChatResponse(BaseModel):
     sources: List[Dict[str, Any]] = Field(
         default_factory=list,
         description="Citations from manuals (empty until RAG is added in Milestone 3)",
+    )
+    visual_analysis: Optional[VisualAnalysis] = Field(
+        None,
+        description="Structured vision findings when an appliance photo is provided",
+    )
+    user_role: UserRole = Field(
+        default=UserRole.CUSTOMER,
+        description="Active role used for this response ('customer' or 'worker')",
+    )
+    repair_report: Optional[RepairReport] = Field(
+        None,
+        description="Structured repair report generated for worker role when relevant",
     )
 
 
@@ -207,6 +283,10 @@ class DocumentMetadata(BaseModel):
     page_count: int = Field(..., description="Total pages extracted from document")
     passage_count: int = Field(..., description="Number of indexed text chunks")
     ingested_at: str = Field(..., description="ISO 8601 UTC timestamp of ingestion")
+    audience: DocumentAudience = Field(
+        default=DocumentAudience.SHARED,
+        description="Target audience: 'shared', 'customer', or 'worker'",
+    )
 
 
 class DocumentIngestResponse(BaseModel):
@@ -217,6 +297,10 @@ class DocumentIngestResponse(BaseModel):
     filename: str = Field(..., description="Original uploaded filename")
     page_count: int = Field(..., description="Extracted page count")
     passage_count: int = Field(..., description="Number of passages indexed")
+    audience: DocumentAudience = Field(
+        default=DocumentAudience.SHARED,
+        description="Assigned target audience: 'shared', 'customer', or 'worker'",
+    )
     message: str = Field(..., description="Status summary")
 
 
@@ -249,6 +333,10 @@ class KnowledgeSearchRequest(BaseModel):
     top_k: int = Field(3, ge=1, le=10, description="Maximum number of passages to retrieve")
     brand: Optional[str] = Field(None, description="Optional brand filter or boost")
     model: Optional[str] = Field(None, description="Optional model filter or boost")
+    audience: Optional[DocumentAudience] = Field(
+        default=None,
+        description="Optional audience filter: 'shared', 'customer', or 'worker'",
+    )
 
 
 class RetrievedPassageItem(BaseModel):
@@ -264,6 +352,7 @@ class RetrievedPassageItem(BaseModel):
     )
     brand: Optional[str] = None
     category: Optional[str] = None
+    audience: Optional[DocumentAudience] = None
 
 
 class KnowledgeSearchResponse(BaseModel):
@@ -273,3 +362,88 @@ class KnowledgeSearchResponse(BaseModel):
     passages: List[RetrievedPassageItem] = Field(default_factory=list)
     total_results: int
     note: str = "Relevance scores reflect TF-IDF lexical overlap, not factual certainty or diagnostic confirmation."
+
+
+# ===========================================================================
+# Technician Booking Schemas (Part 8)
+# ===========================================================================
+
+class BookingRequest(BaseModel):
+    """Customer booking request for certified technician dispatch."""
+
+    session_id: str = Field(..., description="Active session ID from the chat conversation")
+    customer_name: str = Field(..., min_length=2, max_length=100, description="Customer full name")
+    phone_number: str = Field(
+        ...,
+        min_length=8,
+        max_length=20,
+        description="Customer contact phone number (e.g. 01012345678 or +201012345678)",
+    )
+    governorate: str = Field("القاهرة", description="Customer governorate (e.g. القاهرة, الجيزة, الإسكندرية)")
+    city_district: str = Field(..., min_length=2, max_length=100, description="City or district (e.g. المعادي, الدقي)")
+    address_line: str = Field(..., min_length=5, max_length=250, description="Street address and building/apartment number")
+    category: MaintenanceCategory = Field(
+        MaintenanceCategory.GENERAL_MAINTENANCE,
+        description="Trade domain required for the booking",
+    )
+    urgency: BookingPathway = Field(
+        BookingPathway.STANDARD,
+        description="Urgency tier: STANDARD or EMERGENCY_MAINTENANCE",
+    )
+    appliance_brand: Optional[str] = Field(None, description="Appliance brand identified during chat")
+    appliance_model: Optional[str] = Field(None, description="Appliance model number or qualifier")
+    problem_description: str = Field(
+        ...,
+        min_length=5,
+        max_length=1000,
+        description="Detailed diagnostic summary prepared by AI or confirmed by user",
+    )
+    preferred_date: Optional[str] = Field(None, description="Preferred appointment date (YYYY-MM-DD)")
+    preferred_time_slot: Optional[str] = Field(
+        None,
+        description="Preferred time window (e.g. صباحاً 10-12, مساءً 4-6)",
+    )
+
+
+class BookingResponse(BaseModel):
+    """Booking confirmation response with dispatch status and reference code."""
+
+    booking_id: str = Field(..., description="Unique booking tracking ID (e.g. BK-2026-A1B2)")
+    session_id: str = Field(..., description="Associated chat session ID")
+    status: str = Field(
+        "PENDING_CONFIRMATION",
+        description="Booking status: PENDING_CONFIRMATION, CONFIRMED, or REJECTED_ACTIVE_HAZARD",
+    )
+    customer_name: str
+    phone_number: str
+    governorate: str
+    city_district: str
+    category: MaintenanceCategory
+    urgency: BookingPathway
+    assigned_specialist_type: str = Field(
+        ...,
+        description="Trade specialist title matched to request (e.g. فني صيانة غسالات معتمد)",
+    )
+    estimated_arrival_window: str = Field(
+        ...,
+        description="Estimated technician contact or arrival window",
+    )
+    safety_advisory: Optional[str] = Field(
+        None,
+        description="Crucial pre-arrival safety instruction (e.g. فصل الكهرباء وقفل محبس المياه)",
+    )
+    message: str = Field(..., description="User-facing status confirmation message in Arabic")
+    created_at: str = Field(..., description="ISO 8601 creation timestamp")
+    is_live_backend_confirmed: bool = Field(
+        False,
+        description="False indicates local adapter record pending external dispatch synchronization",
+    )
+    preferred_date: Optional[str] = Field(None, description="Customer's preferred visit date (YYYY-MM-DD)")
+    preferred_time_slot: Optional[str] = Field(None, description="Customer's preferred time window")
+
+
+class BookingListResponse(BaseModel):
+    """List of bookings associated with a session or admin query."""
+
+    bookings: List[BookingResponse] = Field(default_factory=list)
+    total_count: int = 0

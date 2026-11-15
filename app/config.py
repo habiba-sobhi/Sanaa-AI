@@ -31,6 +31,13 @@ class Settings(BaseSettings):
     # Never hardcode this value — configure it in .env on each deployment.
     ADMIN_TOKEN: Optional[str] = None
 
+    # Demonstration & Role Security
+    # DEMO_MODE: When True, allows role switching from client payload for local development
+    # and graduation demonstrations. When False (production), client-supplied roles are rejected
+    # unless validated through a trusted backend service-to-service credential.
+    DEMO_MODE: bool = True
+    BACKEND_SERVICE_KEY: Optional[str] = None
+
     # Emergency Contacts Configuration
     DEFAULT_REGION: str = "EG"
     # Verified official emergency contact hotlines by region

@@ -109,6 +109,9 @@ def test_frontend_routes_served_successfully():
     assert "مساعد حل المشكلة" in html_text
     assert "knowledgeModal" in html_text
     assert "كتالوجات الصيانة" in html_text
+    assert "bookingModal" in html_text
+    assert "voiceRecordBtn" in html_text
+    assert "imageUploadBtn" in html_text
 
     css_res = serve_css()
     assert css_res.status_code == 200
@@ -116,6 +119,8 @@ def test_frontend_routes_served_successfully():
     assert "Cairo" in css_text
     assert ".sources-details" in css_text
     assert ".modal-dialog" in css_text
+    assert ".image-preview-chip" in css_text
+    assert ".tts-toggle-btn" in css_text
 
     js_res = serve_js()
     assert js_res.status_code == 200
@@ -124,3 +129,4 @@ def test_frontend_routes_served_successfully():
     assert "/api/v1/knowledge/ingest" in js_text
     assert "/api/v1/knowledge/documents" in js_text
     assert "/api/v1/knowledge/search" in js_text
+    assert "/api/v1/booking/request" in js_text

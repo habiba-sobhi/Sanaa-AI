@@ -103,6 +103,23 @@
       </div>
 
       <div class="page-actions-group">
+        <!-- Dual-Role Switcher (Customer / Worker Demo Switcher) -->
+        <div class="role-switcher-container" title="تبديل نمط المساعد (عميل / فني معتمد)">
+          <button id="roleCustomerBtn" class="role-toggle-btn active" data-role="customer" type="button">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"></path>
+              <circle cx="12" cy="7" r="4"></circle>
+            </svg>
+            <span>عميل 👤</span>
+          </button>
+          <button id="roleWorkerBtn" class="role-toggle-btn" data-role="worker" type="button">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76z"></path>
+            </svg>
+            <span>فني معتمد 🛠️</span>
+          </button>
+        </div>
+
         <button id="openKnowledgeBtn" class="knowledge-nav-btn" title="كتالوجات الصيانة وقاعدة المعرفة">
           <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
             <path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"></path>
@@ -145,11 +162,39 @@
             <span class="status-dot"></span>
             <span>متصل</span>
           </div>
+
+          <!-- TTS Auto-Readout Toggle (starts OFF; user can enable via this button) -->
+          <button id="ttsToggleBtn" class="tts-toggle-btn" title="تشغيل / إيقاف الصوت التلقائي">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"></polygon>
+              <path d="M19.07 4.93a10 10 0 0 1 0 14.14M15.54 8.46a5 5 0 0 1 0 7.07"></path>
+            </svg>
+            <span id="ttsToggleLabel">الصوت معطّل</span>
+          </button>
         </div>
 
         <!-- Chat Messages Container -->
         <div id="chatMessages" class="chat-messages">
           <!-- Dynamically populated by app.js -->
+        </div>
+
+        <!-- Image Preview Chip (When user selects photo) -->
+        <div id="imagePreviewContainer" class="image-preview-chip" style="display: none;">
+          <img id="imagePreviewImg" class="preview-thumbnail" alt="معاينة الصورة" />
+          <div class="preview-info">
+            <span id="imagePreviewName" class="preview-filename">صورة العطل</span>
+            <span class="preview-badge">جاهزة للفحص البصري</span>
+          </div>
+          <button type="button" id="removeImageBtn" class="remove-preview-btn" title="إلغاء الصورة">&times;</button>
+        </div>
+
+        <!-- Voice Recording Live Status Bar -->
+        <div id="voiceRecordingStatus" class="voice-recording-bar" style="display: none;">
+          <div class="recording-indicator">
+            <span class="recording-dot"></span>
+            <span id="voiceStatusText">جاري الاستماع... تحدث الآن</span>
+          </div>
+          <button type="button" id="cancelVoiceBtn" class="voice-stop-btn">إيقاف ⏹️</button>
         </div>
 
         <!-- Input Bar (Matching Figma bottom bar) -->
@@ -173,7 +218,7 @@
             ></textarea>
 
             <!-- Microphone Button -->
-            <button class="input-action-btn" title="تسجيل صوتي">
+            <button id="voiceRecordBtn" class="input-action-btn" title="تسجيل صوتي وإملاء">
               <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
                 <path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z"></path>
                 <path d="M19 10v2a7 7 0 0 1-14 0v-2"></path>
@@ -183,11 +228,13 @@
             </button>
 
             <!-- Attachment Button -->
-            <button class="input-action-btn" title="إرفاق صورة أو ملف">
+            <button id="imageUploadBtn" class="input-action-btn" title="إرفاق صورة العطل (كاميرا أو ملف)">
               <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
                 <path d="M21.44 11.05l-9.19 9.19a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48"></path>
               </svg>
             </button>
+            <!-- capture="environment" enables back camera on mobile devices for photographing appliances -->
+            <input type="file" id="chatImageInput" accept="image/jpeg,image/png,image/webp" capture="environment" style="display: none;" />
 
           </div>
         </div>
@@ -369,6 +416,16 @@
             </div>
           </div>
 
+          <div class="form-group">
+            <label class="form-label" for="manualAudience">فئة الوصول للمستند (Audience Tier)</label>
+            <select id="manualAudience" class="form-select">
+              <option value="shared" selected>مشترك 🌐 (متاح للعملاء والفنيين)</option>
+              <option value="customer">خاص بالعملاء 👤 (إرشادات استخدام ومشاكل أولية)</option>
+              <option value="worker">خاص بالفنيين فقط 🛠️ (كتالوجات ورش وصيانة تفصيلية)</option>
+            </select>
+            <span class="form-hint">المستندات المخصصة للفنيين لن تظهر إطلاقاً في عمليات بحث واسترجاع العملاء.</span>
+          </div>
+
           <div id="uploadStatusMsg" class="status-msg" style="display: none;"></div>
 
           <div class="modal-footer">
@@ -406,6 +463,142 @@
         </div>
       </div>
 
+    </div>
+  </div>
+
+  <!-- =========================================================================
+       Technician Booking Modal (Part 8)
+       ========================================================================= -->
+  <div id="bookingModal" class="modal-backdrop" style="display: none;">
+    <div class="modal-dialog">
+      <!-- Modal Header -->
+      <div class="modal-header">
+        <div class="modal-title-group">
+          <div class="modal-title-icon" style="background: #e0f2fe; color: #0284c7;">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76z"></path>
+            </svg>
+          </div>
+          <div>
+            <h3 class="modal-title">طلب حجز فني صيانة معتمد</h3>
+            <p class="modal-subtitle">ربط فوري ومباشر مع فني متخصص معتمد من منصة صَنعة</p>
+          </div>
+        </div>
+        <button id="closeBookingModalBtn" class="modal-close-btn" title="إغلاق">&times;</button>
+      </div>
+
+      <!-- Booking Form -->
+      <form id="technicianBookingForm" class="knowledge-form" style="padding: 24px;">
+        <div class="form-row-2">
+          <div class="form-group">
+            <label class="form-label" for="bookingCustomerName">الاسم بالكامل <span class="required-star">*</span></label>
+            <input type="text" id="bookingCustomerName" class="form-input" placeholder="مثال: أحمد محمد" required minlength="2" />
+          </div>
+
+          <div class="form-group">
+            <label class="form-label" for="bookingPhoneNumber">رقم الهاتف للتواصل <span class="required-star">*</span></label>
+            <input type="tel" id="bookingPhoneNumber" class="form-input" placeholder="010XXXXXXXX أو +201XXXXXXXX" required />
+          </div>
+        </div>
+
+        <div class="form-row-2">
+          <div class="form-group">
+            <label class="form-label" for="bookingGovernorate">المحافظة <span class="required-star">*</span></label>
+            <select id="bookingGovernorate" class="form-select" required>
+              <option value="القاهرة">القاهرة</option>
+              <option value="الجيزة">الجيزة</option>
+              <option value="الإسكندرية">الإسكندرية</option>
+              <option value="القليوبية">القليوبية</option>
+              <option value="الشرقية">الشرقية</option>
+              <option value="الدقهلية">الدقهلية</option>
+              <option value="المنوفية">المنوفية</option>
+              <option value="البحيرة">البحيرة</option>
+              <option value="الغربية">الغربية</option>
+              <option value="كفر الشيخ">كفر الشيخ</option>
+              <option value="الفيوم">الفيوم</option>
+              <option value="بني سويف">بني سويف</option>
+              <option value="المنيا">المنيا</option>
+              <option value="أسيوط">أسيوط</option>
+              <option value="سوهاج">سوهاج</option>
+              <option value="قنا">قنا</option>
+              <option value="الأقصر">الأقصر</option>
+              <option value="أسوان">أسوان</option>
+              <option value="السويس">السويس</option>
+              <option value="الإسماعيلية">الإسماعيلية</option>
+              <option value="بورسعيد">بورسعيد</option>
+              <option value="دمياط">دمياط</option>
+              <option value="شمال سيناء">شمال سيناء</option>
+              <option value="جنوب سيناء">جنوب سيناء</option>
+              <option value="البحر الأحمر">البحر الأحمر</option>
+              <option value="مطروح">مطروح</option>
+              <option value="الوادي الجديد">الوادي الجديد</option>
+            </select>
+          </div>
+
+          <div class="form-group">
+            <label class="form-label" for="bookingCityDistrict">المنطقة / الحي <span class="required-star">*</span></label>
+            <input type="text" id="bookingCityDistrict" class="form-input" placeholder="مثال: المعادي، الدقي، سموحة" required />
+          </div>
+        </div>
+
+        <div class="form-group">
+          <label class="form-label" for="bookingAddressLine">العنوان التفصيلي <span class="required-star">*</span></label>
+          <input type="text" id="bookingAddressLine" class="form-input" placeholder="اسم الشارع، رقم العمارة، رقم الشقة، علامة مميزة" required />
+        </div>
+
+        <div class="form-row-2">
+          <div class="form-group">
+            <label class="form-label" for="bookingCategory">التخصص المطلوب</label>
+            <select id="bookingCategory" class="form-select" required>
+              <option value="WASHING_MACHINE">صيانة غسالات</option>
+              <option value="REFRIGERATOR">صيانة ثلاجات وتبريد</option>
+              <option value="ELECTRICAL">كهرباء منازل</option>
+              <option value="GAS_AND_PLUMBING">سباكة وشبكات مياه</option>
+              <option value="PAINTING">دهانات وتشطيبات</option>
+              <option value="GENERAL_MAINTENANCE">صيانة عامة</option>
+            </select>
+          </div>
+
+          <div class="form-group">
+            <label class="form-label" for="bookingUrgency">مستوى الاستعجال</label>
+            <select id="bookingUrgency" class="form-select">
+              <option value="STANDARD">زيارة مجدولة عادية (خلال 24 ساعة)</option>
+              <option value="EMERGENCY_MAINTENANCE">صيانة مستعجلة (خلال 2 - 4 ساعات)</option>
+            </select>
+          </div>
+        </div>
+
+        <div class="form-group">
+          <label class="form-label" for="bookingProblemDesc">ملخص العطل والتشخيص <span class="required-star">*</span></label>
+          <textarea id="bookingProblemDesc" class="form-input" rows="3" placeholder="ملخص المشكلة التي تم تشخيصها في المحادثة..." required></textarea>
+        </div>
+
+        <div class="form-row-2">
+          <div class="form-group">
+            <label class="form-label" for="bookingPreferredDate">الموعد المفضل (اختياري)</label>
+            <input type="date" id="bookingPreferredDate" class="form-input" />
+          </div>
+          <div class="form-group">
+            <label class="form-label" for="bookingPreferredTime">الفترة الزمنية المفضلة (اختياري)</label>
+            <select id="bookingPreferredTime" class="form-select">
+              <option value="">أي وقت مناسب</option>
+              <option value="صباحاً 9-12">صباحاً (9 - 12)</option>
+              <option value="ظهراً 12-3">ظهراً (12 - 3)</option>
+              <option value="مساءً 3-6">مساءً (3 - 6)</option>
+              <option value="مساءً 6-9">مساءً (6 - 9)</option>
+            </select>
+          </div>
+        </div>
+
+        <div id="bookingStatusMsg" class="status-msg" style="display: none;"></div>
+
+        <div class="modal-footer" style="padding-top: 16px;">
+          <button type="submit" id="submitBookingBtn" class="btn-primary" style="width: 100%;">
+            <span id="bookingBtnText">تأكيد إرسال طلب الفني 🚀</span>
+            <span id="bookingSpinner" class="spinner" style="display: none;"></span>
+          </button>
+        </div>
+      </form>
     </div>
   </div>
 

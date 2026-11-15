@@ -7,8 +7,12 @@ from typing import Any, Dict, List, Optional
 from fastapi import APIRouter, Depends, File, Form, Header, HTTPException, UploadFile
 
 from app.api.schemas import (
+    BookingListResponse,
+    BookingRequest,
+    BookingResponse,
     ChatRequest,
     ChatResponse,
+    DocumentAudience,
     DocumentDeleteResponse,
     DocumentIngestResponse,
     DocumentListResponse,
@@ -19,6 +23,7 @@ from app.api.schemas import (
     ResetSessionRequest,
     ResetSessionResponse,
     RetrievedPassageItem,
+    UserRole,
 )
 from app.config import Settings, get_settings
 from app.core.memory import BaseSessionStorage, get_session_storage
@@ -27,6 +32,12 @@ from app.core.rag import (
     DocumentRecord,
     KnowledgeRetriever,
     get_retriever,
+)
+from app.services.booking_service import (
+    BookingService,
+    BookingValidationError,
+    EmergencyHazardBookingError,
+    get_booking_service,
 )
 from app.services.chat_service import ChatService
 from app.services.llm_service import GeminiLLMService, get_llm_service
@@ -113,8 +124,54 @@ def health_check(settings: Settings = Depends(get_settings)) -> HealthResponse:
 def chat_endpoint(
     request: ChatRequest,
     service: ChatService = Depends(get_chat_service),
+    settings: Settings = Depends(get_settings),
+    x_backend_service_key: Optional[str] = Header(None, alias="X-Backend-Service-Key"),
+    x_sanaa_user_role: Optional[str] = Header(None, alias="X-Sanaa-User-Role"),
+    x_sanaa_user_id: Optional[str] = Header(None, alias="X-Sanaa-User-Id"),
 ) -> ChatResponse:
     """Send user troubleshooting queries and receive structured guidance."""
+    # Enforce role authenticity boundary
+    actual_settings = settings if isinstance(settings, Settings) else get_settings()
+    if actual_settings.DEMO_MODE:
+        # Local development / graduation demonstration mode:
+        # Trust role specified in request payload (defaults to customer if omitted)
+        validated_role = request.user_role
+    else:
+        # Production mode:
+        # Never trust client-supplied role or user ID.
+        # Fail closed if backend-to-backend authentication is not configured.
+        if not actual_settings.BACKEND_SERVICE_KEY:
+            raise HTTPException(
+                status_code=503,
+                detail="Production authentication service is not configured on this server.",
+            )
+        if not x_backend_service_key:
+            raise HTTPException(
+                status_code=401,
+                detail="Missing backend service key. Direct client calls without trusted backend credentials are forbidden in production.",
+            )
+        if x_backend_service_key != actual_settings.BACKEND_SERVICE_KEY:
+            raise HTTPException(
+                status_code=403,
+                detail="Invalid backend service key.",
+            )
+        if not x_sanaa_user_role:
+            raise HTTPException(
+                status_code=400,
+                detail="Missing required trusted header: X-Sanaa-User-Role.",
+            )
+        clean_role_header = x_sanaa_user_role.strip().lower()
+        try:
+            validated_role = UserRole(clean_role_header)
+        except ValueError:
+            raise HTTPException(
+                status_code=400,
+                detail=f"Invalid verified role '{x_sanaa_user_role}'. Must be 'customer' or 'worker'.",
+            )
+
+    # Apply validated role to request
+    request.user_role = validated_role
+
     try:
         return service.process_message(request)
     except Exception as e:
@@ -169,6 +226,7 @@ def ingest_document(
     brand: Optional[str] = Form(None, description="Appliance brand (e.g. Toshiba, Zanussi, LG)"),
     model: Optional[str] = Form(None, description="Appliance model number or qualifier"),
     appliance_type: Optional[str] = Form(None, description="Appliance subtype (e.g. Top Load, Front Load, No-Frost)"),
+    audience: Optional[str] = Form("shared", description="Target audience: 'shared', 'customer', or 'worker'"),
     retriever: KnowledgeRetriever = Depends(get_retriever),
     _: None = Depends(verify_admin_token),
 ) -> DocumentIngestResponse:
@@ -184,6 +242,17 @@ def ingest_document(
         raise HTTPException(
             status_code=400,
             detail=f"Unsupported file type '{ext}'. Only PDF (.pdf) and TXT (.txt) files are supported.",
+        )
+
+    # Validate audience
+    raw_audience = audience if isinstance(audience, str) else getattr(audience, "default", "shared")
+    clean_audience = (raw_audience.strip().lower() if raw_audience else "shared")
+    try:
+        target_audience = DocumentAudience(clean_audience)
+    except ValueError:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Invalid audience '{audience}'. Must be 'shared', 'customer', or 'worker'.",
         )
 
     # 2. Read and Validate Size
@@ -208,6 +277,7 @@ def ingest_document(
         "brand": brand.strip() if brand else None,
         "model": model.strip() if model else None,
         "appliance_type": appliance_type.strip() if appliance_type else None,
+        "audience": target_audience.value,
     }
 
     try:
@@ -250,6 +320,7 @@ def ingest_document(
         page_count=page_count,
         passage_count=len(passages),
         ingested_at=datetime.now(timezone.utc).isoformat(),
+        audience=target_audience.value,
     )
     retriever.add_passages(passages, record)
 
@@ -259,6 +330,7 @@ def ingest_document(
         filename=clean_filename,
         page_count=page_count,
         passage_count=len(passages),
+        audience=target_audience,
         message=f"Document '{clean_filename}' ingested successfully ({len(passages)} passages indexed).",
     )
 
@@ -286,6 +358,7 @@ def list_documents(
             page_count=r.page_count,
             passage_count=r.passage_count,
             ingested_at=r.ingested_at,
+            audience=getattr(r, "audience", "shared") or "shared",
         )
         for r in records
     ]
@@ -317,6 +390,7 @@ def search_knowledge(
         top_k=request.top_k,
         brand_filter=request.brand,
         model_filter=request.model,
+        audience_filter=request.audience.value if request.audience else None,
     )
     items = [
         RetrievedPassageItem(
@@ -327,6 +401,7 @@ def search_knowledge(
             relevance_score=round(p.score, 4),
             brand=p.brand,
             category=p.category,
+            audience=getattr(p, "audience", "shared") or "shared",
         )
         for p in results
     ]
@@ -359,4 +434,79 @@ def delete_document(
         success=True,
         doc_id=doc_id,
         message=f"Document '{doc_id}' removed successfully from knowledge base.",
+    )
+
+
+# ===========================================================================
+# Technician Booking Endpoints (Part 8)
+# ===========================================================================
+
+@router.post(
+    "/api/v1/booking/request",
+    response_model=BookingResponse,
+    tags=["Booking"],
+    summary="Submit a certified technician booking request",
+)
+def create_booking_request(
+    request: BookingRequest,
+    booking_service: BookingService = Depends(get_booking_service),
+    session_storage: BaseSessionStorage = Depends(get_session_storage),
+) -> BookingResponse:
+    """Submit a technician request for standard or emergency maintenance."""
+    # Check if session currently has active life-threatening emergency
+    history = session_storage.get_history(request.session_id)
+    history_text = " ".join([m.get("content", "") for m in history])
+    from app.core.safety import SafetyClassifier
+
+    safety_eval = SafetyClassifier.evaluate(
+        current_message=f"{request.problem_description} {history_text}",
+        history=history,
+    )
+
+    try:
+        return booking_service.create_booking(
+            request=request,
+            is_active_emergency=safety_eval.is_emergency and safety_eval.life_threatening_emergency,
+        )
+    except BookingValidationError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    except EmergencyHazardBookingError as e:
+        raise HTTPException(status_code=403, detail=str(e))
+    except Exception as e:
+        logger.error(f"Error creating technician booking: {e}")
+        raise HTTPException(status_code=500, detail="حدث خطأ أثناء معالجة طلب الحجز.")
+
+
+@router.get(
+    "/api/v1/booking/{booking_id}",
+    response_model=BookingResponse,
+    tags=["Booking"],
+    summary="Retrieve booking details by ID",
+)
+def get_booking_by_id(
+    booking_id: str,
+    booking_service: BookingService = Depends(get_booking_service),
+) -> BookingResponse:
+    """Check booking confirmation and dispatch status."""
+    booking = booking_service.get_booking(booking_id)
+    if not booking:
+        raise HTTPException(status_code=404, detail=f"طلب الحجز برقم '{booking_id}' غير موجود.")
+    return booking
+
+
+@router.get(
+    "/api/v1/booking/session/{session_id}",
+    response_model=BookingListResponse,
+    tags=["Booking"],
+    summary="List all bookings created in an active session",
+)
+def list_session_bookings(
+    session_id: str,
+    booking_service: BookingService = Depends(get_booking_service),
+) -> BookingListResponse:
+    """Retrieve all booking requests made in a conversation session."""
+    bookings = booking_service.list_bookings_for_session(session_id)
+    return BookingListResponse(
+        bookings=bookings,
+        total_count=len(bookings),
     )

@@ -7,11 +7,18 @@ LLM generation, output sanitization, and structured technician escalation.
 import logging
 from typing import Any, Dict, List, Optional
 
-from app.api.schemas import BookingPathway, ChatRequest, ChatResponse, HazardLevel
+from app.api.schemas import (
+    BookingPathway,
+    ChatRequest,
+    ChatResponse,
+    HazardLevel,
+    RepairReport,
+    UserRole,
+)
 from app.config import Settings, get_settings
 from app.core.escalation import EscalationEngine
 from app.core.memory import BaseSessionStorage, get_session_storage
-from app.core.prompts import SYSTEM_PROMPT
+from app.core.prompts import SYSTEM_PROMPT, get_system_prompt
 from app.core.rag import (
     KnowledgeRetriever,
     build_rag_context_string,
@@ -51,6 +58,15 @@ class ChatService:
         """
         user_text = request.message.strip()
         session_id = request.session_id
+
+        # Determine validated operational role
+        if isinstance(request.user_role, UserRole):
+            effective_role = request.user_role
+        else:
+            try:
+                effective_role = UserRole(request.user_role or "customer")
+            except ValueError:
+                effective_role = UserRole.CUSTOMER
 
         # -------------------------------------------------------------------
         # 1. Load Conversation Context First
@@ -100,6 +116,8 @@ class ChatService:
                 hazard_level=safety_eval.hazard_level,
                 escalation_details=escalation_details,
                 sources=[],
+                user_role=effective_role,
+                repair_report=None,
             )
 
         # -------------------------------------------------------------------
@@ -117,13 +135,15 @@ class ChatService:
                 top_k=3,
                 brand_filter=brand_hint,
                 model_filter=model_hint,
+                audience_filter=effective_role.value,
             )
 
         # Build prompt instruction and structured citations
+        base_system_prompt = get_system_prompt(effective_role)
         sources: List[Dict[str, Any]] = []
         if retrieved_passages:
             rag_context_str = build_rag_context_string(retrieved_passages)
-            effective_system_instruction = f"{SYSTEM_PROMPT}\n\n{rag_context_str}"
+            effective_system_instruction = f"{base_system_prompt}\n\n{rag_context_str}"
 
             # Deduplicate source citations by (document, page)
             seen_sources = set()
@@ -137,15 +157,51 @@ class ChatService:
                         "section": p.category or None,
                     })
         else:
-            effective_system_instruction = SYSTEM_PROMPT
+            effective_system_instruction = base_system_prompt
 
         current_context = list(history)
         current_context.append({"role": "user", "content": user_text})
 
+        # -------------------------------------------------------------------
+        # Decode and validate optional appliance image
+        # -------------------------------------------------------------------
+        image_bytes: Optional[bytes] = None
+        image_mime_type: Optional[str] = request.image_mime_type or "image/jpeg"
+        if request.image_data:
+            import base64
+
+            raw_b64 = request.image_data.strip()
+            if "," in raw_b64:
+                header, raw_b64 = raw_b64.split(",", 1)
+                if "image/png" in header:
+                    image_mime_type = "image/png"
+                elif "image/webp" in header:
+                    image_mime_type = "image/webp"
+                elif "image/jpeg" in header or "image/jpg" in header:
+                    image_mime_type = "image/jpeg"
+            try:
+                decoded = base64.b64decode(raw_b64)
+                if len(decoded) <= 10 * 1024 * 1024:  # 10MB limit
+                    image_bytes = decoded
+                else:
+                    logger.warning("Uploaded image exceeds 10MB limit; skipping vision attachment.")
+            except Exception as e:
+                logger.warning(f"Failed to base64 decode image payload: {e}")
+                image_bytes = None
+
         try:
+            import inspect
+
+            sig = inspect.signature(self.llm_service.generate_chat_response)
+            extra_kwargs = {}
+            if "image_bytes" in sig.parameters:
+                extra_kwargs["image_bytes"] = image_bytes
+                extra_kwargs["image_mime_type"] = image_mime_type
+
             llm_result = self.llm_service.generate_chat_response(
                 messages=current_context,
                 system_instruction=effective_system_instruction,
+                **extra_kwargs,
             )
         except RateLimitExceededError as e:
             escalation_details = EscalationEngine.build_escalation(
@@ -164,6 +220,8 @@ class ChatService:
                 hazard_level=safety_eval.hazard_level,
                 escalation_details=escalation_details,
                 sources=[],
+                user_role=effective_role,
+                repair_report=None,
             )
         except Exception as e:
             logger.error(f"Error invoking LLM service: {e}")
@@ -183,6 +241,8 @@ class ChatService:
                 hazard_level=safety_eval.hazard_level,
                 escalation_details=escalation_details,
                 sources=[],
+                user_role=effective_role,
+                repair_report=None,
             )
 
         # -------------------------------------------------------------------
@@ -216,6 +276,43 @@ class ChatService:
                 final_hazard = HazardLevel(raw_hazard_str)
             except ValueError:
                 final_hazard = HazardLevel.LOW
+
+        # Parse visual analysis if model detected image observations
+        visual_analysis = None
+        raw_va = llm_result.get("visual_analysis")
+        if isinstance(raw_va, dict):
+            try:
+                from app.api.schemas import VisualAnalysis
+
+                visual_analysis = VisualAnalysis(
+                    appliance_detected=raw_va.get("appliance_detected"),
+                    brand_detected=raw_va.get("brand_detected"),
+                    model_detected=raw_va.get("model_detected"),
+                    error_code_detected=raw_va.get("error_code_detected"),
+                    visible_observations=raw_va.get("visible_observations") or [],
+                    possible_causes=raw_va.get("possible_causes") or [],
+                    safety_advisory=raw_va.get("safety_advisory"),
+                )
+            except Exception as e:
+                logger.debug(f"Error parsing visual_analysis payload: {e}")
+
+        # Parse structured repair report if role is worker and LLM populated fields
+        repair_report = None
+        if effective_role == UserRole.WORKER:
+            raw_rr = llm_result.get("repair_report")
+            if isinstance(raw_rr, dict) and any(raw_rr.values()):
+                try:
+                    repair_report = RepairReport(
+                        symptoms=raw_rr.get("symptoms") or [],
+                        inspection_steps=raw_rr.get("inspection_steps") or [],
+                        findings=raw_rr.get("findings") or [],
+                        actions_taken=raw_rr.get("actions_taken") or [],
+                        replaced_parts=raw_rr.get("replaced_parts") or [],
+                        outcome=raw_rr.get("outcome"),
+                        technician_notes=raw_rr.get("technician_notes"),
+                    )
+                except Exception as e:
+                    logger.debug(f"Error parsing repair_report payload: {e}")
 
         # -------------------------------------------------------------------
         # 6. Build Structured Technician Escalation Details
@@ -256,4 +353,7 @@ class ChatService:
             hazard_level=final_hazard,
             escalation_details=escalation_details,
             sources=sources,
+            visual_analysis=visual_analysis,
+            user_role=effective_role,
+            repair_report=repair_report,
         )

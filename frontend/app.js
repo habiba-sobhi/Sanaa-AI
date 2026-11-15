@@ -12,16 +12,39 @@
   const API_INGEST_URL = '/api/v1/knowledge/ingest';
   const API_DOCS_URL = '/api/v1/knowledge/documents';
   const API_SEARCH_URL = '/api/v1/knowledge/search';
+  const API_BOOKING_URL = '/api/v1/booking/request';
   const STORAGE_KEY_SESSION = 'sanaa_session_id';
 
-  let currentSessionId = getOrCreateSessionId();
+  // Role-Aware Dual Sessions (Customer vs Worker)
+  let currentUserRole = 'customer';
+  const roleSessions = {
+    customer: 'sanaa-cust-' + Math.random().toString(36).substring(2, 10) + '-' + Date.now(),
+    worker: 'sanaa-work-' + Math.random().toString(36).substring(2, 10) + '-' + Date.now(),
+  };
+  const roleHistories = {
+    customer: '',
+    worker: '',
+  };
+
+  let currentSessionId = roleSessions.customer;
   let isWaitingForResponse = false;
+  let currentImageDataUrl = null;
+  let currentImageMimeType = null;
+  let isTtsEnabled = true;  // Default ON — users can toggle off from the header button
+  let speechRecognitionInstance = null;
+  let isRecordingVoice = false;
+  let activeUtterance = null;
+  let lastDiagnosedEscalation = null;
 
   // --- DOM Elements ---
   const chatMessagesEl = document.getElementById('chatMessages');
   const chatInputEl = document.getElementById('chatInput');
   const sendBtnEl = document.getElementById('sendBtn');
   const newChatBtnEl = document.getElementById('newChatBtn');
+
+  // Role Switcher Buttons
+  const roleCustomerBtnEl = document.getElementById('roleCustomerBtn');
+  const roleWorkerBtnEl = document.getElementById('roleWorkerBtn');
 
   // Sidebar Elements
   const sidebarPillEl = document.getElementById('sidebarPill');
@@ -32,9 +55,61 @@
 
   // --- Initialize ---
   function init() {
+    setupRoleSwitcher();
     setupEventListeners();
+    setupVoiceRecording();
+    setupImageUpload();
+    setupTTSControls();
+    setupBookingModal();
     renderWelcomeMessage();
     setupKnowledgeModal();
+  }
+
+  // --- Role Switcher Management ---
+  function setupRoleSwitcher() {
+    if (roleCustomerBtnEl) {
+      roleCustomerBtnEl.addEventListener('click', () => switchUserRole('customer'));
+    }
+    if (roleWorkerBtnEl) {
+      roleWorkerBtnEl.addEventListener('click', () => switchUserRole('worker'));
+    }
+  }
+
+  function switchUserRole(newRole) {
+    if (newRole === currentUserRole || isWaitingForResponse) return;
+
+    // 1. Save current role chat view to prevent history leakage
+    roleHistories[currentUserRole] = chatMessagesEl.innerHTML;
+
+    // 2. Switch active role and session
+    currentUserRole = newRole;
+    currentSessionId = roleSessions[newRole];
+
+    // 3. Update button active states
+    if (roleCustomerBtnEl && roleWorkerBtnEl) {
+      if (newRole === 'customer') {
+        roleCustomerBtnEl.classList.add('active');
+        roleWorkerBtnEl.classList.remove('active');
+        document.body.classList.remove('worker-mode');
+        chatInputEl.placeholder = 'اسأل صَنعة عن عطل جهازك أو مشكلة صيانة...';
+      } else {
+        roleWorkerBtnEl.classList.add('active');
+        roleCustomerBtnEl.classList.remove('active');
+        document.body.classList.add('worker-mode');
+        chatInputEl.placeholder = 'اكتب كود العطل، الموديل، أو اطلب مساعدة في تقرير الصيانة...';
+      }
+    }
+
+    // 4. Restore target role chat view or render welcome message
+    chatMessagesEl.innerHTML = '';
+    if (roleHistories[newRole] && roleHistories[newRole].trim()) {
+      chatMessagesEl.innerHTML = roleHistories[newRole];
+    } else {
+      renderWelcomeMessage();
+    }
+
+    resetSidebarToDefault();
+    scrollToBottom();
   }
 
   // --- Session Management ---
@@ -57,9 +132,10 @@
     })
       .catch((err) => console.warn('Reset endpoint warning:', err))
       .finally(() => {
-        // Generate new session ID and clear UI
-        currentSessionId = 'sanaa-sess-' + Math.random().toString(36).substring(2, 10) + '-' + Date.now();
-        localStorage.setItem(STORAGE_KEY_SESSION, currentSessionId);
+        // Generate new session ID for the active role and clear UI
+        roleSessions[currentUserRole] = 'sanaa-' + currentUserRole.substring(0, 4) + '-' + Math.random().toString(36).substring(2, 10) + '-' + Date.now();
+        currentSessionId = roleSessions[currentUserRole];
+        roleHistories[currentUserRole] = '';
         chatMessagesEl.innerHTML = '';
         resetSidebarToDefault();
         renderWelcomeMessage();
@@ -106,13 +182,17 @@
     const rawText = chatInputEl.value.trim();
     if (!rawText || isWaitingForResponse) return;
 
-    // 1. Render User Message in Chat
-    renderUserMessage(rawText);
+    const attachedImage = currentImageDataUrl;
+    const attachedMime = currentImageMimeType;
 
-    // 2. Clear input
+    // 1. Render User Message in Chat
+    renderUserMessage(rawText, attachedImage);
+
+    // 2. Clear input & preview
     chatInputEl.value = '';
     chatInputEl.style.height = 'auto';
     chatInputEl.focus();
+    clearImagePreview();
 
     // 3. Show typing indicator
     isWaitingForResponse = true;
@@ -122,17 +202,24 @@
 
     // 4. Send API Request
     try {
+      const payload = {
+        session_id: currentSessionId,
+        message: rawText,
+        language: 'auto',
+        user_role: currentUserRole,
+      };
+      if (attachedImage) {
+        payload.image_data = attachedImage;
+        payload.image_mime_type = attachedMime || 'image/jpeg';
+      }
+
       const response = await fetch(API_CHAT_URL, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
           'Accept': 'application/json',
         },
-        body: JSON.stringify({
-          session_id: currentSessionId,
-          message: rawText,
-          language: 'auto',
-        }),
+        body: JSON.stringify(payload),
       });
 
       if (!response.ok) {
@@ -166,7 +253,7 @@
 
   // --- Message Renderers ---
 
-  function renderUserMessage(text) {
+  function renderUserMessage(text, attachedImage = null) {
     const now = new Date();
     const timeStr = now.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
 
@@ -176,8 +263,13 @@
     const isEnglish = isTextEnglish(text);
     const dirAttr = isEnglish ? 'dir="ltr" style="text-align: left;"' : '';
 
+    const imageHtml = attachedImage
+      ? `<div style="margin-bottom: 8px;"><img src="${escapeHtml(attachedImage)}" alt="مرفق المستخدم" style="max-width: 220px; max-height: 160px; border-radius: 8px; object-fit: cover; border: 1px solid rgba(255,255,255,0.2);" /></div>`
+      : '';
+
     row.innerHTML = `
       <div class="user-bubble" ${dirAttr}>
+        ${imageHtml}
         <div>${escapeHtml(text)}</div>
         <span class="msg-time">${timeStr}</span>
       </div>
@@ -270,7 +362,7 @@
             <div style="font-size: 12px; color: #cbd5e1; margin-top: 4px;">
               ${escapeHtml(data.escalation_details.booking_urgency_reason || 'يتطلب تدخلاً سريعاً في نفس اليوم.')}
             </div>
-            <button class="booking-btn emergency" onclick="alert('سيتم توجيهك لخدمة الطوارئ السريعة عبر منصة صَنعة.')">
+            <button type="button" class="booking-btn emergency" onclick="window.sanaaOpenBookingModal('EMERGENCY_MAINTENANCE')">
               طلب فني طوارئ صَنعة الآن (وصول فوري)
             </button>
           </div>
@@ -285,12 +377,41 @@
             <div style="font-size: 12px; color: #cbd5e1; margin-top: 4px;">
               ${escapeHtml(data.escalation_details.booking_urgency_reason || 'يمكن جدولة الزيارة في الموعد الأنسب لك.')}
             </div>
-            <button class="booking-btn standard" onclick="alert('سيتم توجيهك لجدولة موعد الفني عبر منصة صَنعة.')">
+            <button type="button" class="booking-btn standard" onclick="window.sanaaOpenBookingModal('STANDARD')">
               جدولة موعد زيارة الفني
             </button>
           </div>
         `;
       }
+    }
+
+    // 4.5. Visual Analysis Card (when image was analyzed)
+    if (data.visual_analysis) {
+      const va = data.visual_analysis;
+      const appliance = va.appliance_detected ? `<div><strong>الجهاز:</strong> ${escapeHtml(va.appliance_detected)}</div>` : '';
+      const brand = va.brand_detected ? `<div><strong>الماركة:</strong> ${escapeHtml(va.brand_detected)} ${escapeHtml(va.model_detected || '')}</div>` : '';
+      const errCode = va.error_code_detected ? `<div><strong>كود العطل المرصود:</strong> <span class="doc-tag">${escapeHtml(va.error_code_detected)}</span></div>` : '';
+      const obsList = (va.visible_observations && va.visible_observations.length > 0)
+        ? `<div style="margin-top: 4px;"><strong>الملاحظات البصرية المؤكدة:</strong><ul style="padding-right: 18px; margin: 4px 0;">${va.visible_observations.map(o => `<li>${escapeHtml(o)}</li>`).join('')}</ul></div>`
+        : '';
+      const causesList = (va.possible_causes && va.possible_causes.length > 0)
+        ? `<div style="margin-top: 4px;"><strong>الأسباب المحتملة:</strong><ul style="padding-right: 18px; margin: 4px 0;">${va.possible_causes.map(c => `<li>${escapeHtml(c)}</li>`).join('')}</ul></div>`
+        : '';
+      const adv = va.safety_advisory ? `<div style="margin-top: 4px; color: #b91c1c;">⚠️ ${escapeHtml(va.safety_advisory)}</div>` : '';
+
+      extraCardsHtml += `
+        <div class="visual-findings-card">
+          <div class="visual-findings-title">
+            <span>📷 نتائج الفحص البصري للصورة</span>
+          </div>
+          ${appliance}
+          ${brand}
+          ${errCode}
+          ${obsList}
+          ${causesList}
+          ${adv}
+        </div>
+      `;
     }
 
     // 5. Source Citations from Ingested Manuals (Collapsible & secondary)
@@ -329,8 +450,49 @@
       `;
     }
 
+    // 6. Worker Structured Repair Report (Job Report)
+    if (data.repair_report) {
+      const rr = data.repair_report;
+      const symptomsHtml = (rr.symptoms && rr.symptoms.length > 0)
+        ? `<div><strong>الأعراض المرصودة:</strong> ${rr.symptoms.map(s => escapeHtml(s)).join('، ')}</div>` : '';
+      const inspectionHtml = (rr.inspection_steps && rr.inspection_steps.length > 0)
+        ? `<div><strong>الفحص والقياس المنفذ:</strong> ${rr.inspection_steps.map(s => escapeHtml(s)).join('، ')}</div>` : '';
+      const findingsHtml = (rr.findings && rr.findings.length > 0)
+        ? `<div><strong>النتائج الفنية:</strong> ${rr.findings.map(s => escapeHtml(s)).join('، ')}</div>` : '';
+      const actionsHtml = (rr.actions_taken && rr.actions_taken.length > 0)
+        ? `<div><strong>الإجراءات الإصلاحية:</strong> ${rr.actions_taken.map(s => escapeHtml(s)).join('، ')}</div>` : '';
+      const partsHtml = (rr.replaced_parts && rr.replaced_parts.length > 0)
+        ? `<div><strong>قطع الغيار:</strong> ${rr.replaced_parts.map(s => escapeHtml(s)).join('، ')}</div>` : '';
+      const outcomeHtml = rr.outcome
+        ? `<div><strong>حالة البلاغ:</strong> <span class="repair-outcome-tag">${escapeHtml(rr.outcome)}</span></div>` : '';
+      const notesHtml = rr.technician_notes
+        ? `<div><strong>ملاحظات وتوصيات الفني:</strong> ${escapeHtml(rr.technician_notes)}</div>` : '';
+
+      extraCardsHtml += `
+        <div class="repair-report-card">
+          <div class="repair-report-header">
+            <span>📋 تقرير الصيانة الفني (Job Report)</span>
+          </div>
+          <div class="repair-report-body">
+            ${symptomsHtml}
+            ${inspectionHtml}
+            ${findingsHtml}
+            ${actionsHtml}
+            ${partsHtml}
+            ${outcomeHtml}
+            ${notesHtml}
+          </div>
+        </div>
+      `;
+    }
+
     row.innerHTML = `
       <div class="assistant-bubble" ${dirAttr}>
+        <div style="display: flex; justify-content: flex-end; margin-bottom: 2px;">
+          <button type="button" class="message-audio-btn" title="قراءة الرد صوتياً" onclick="window.sanaaSpeakMessage(this, '${escapeHtml(data.reply.replace(/'/g, "\\'"))}')">
+            🔊
+          </button>
+        </div>
         <div>${formattedReplyHtml}</div>
         ${extraCardsHtml}
       </div>
@@ -338,6 +500,14 @@
 
     chatMessagesEl.appendChild(row);
     scrollToBottom();
+
+    // Cache latest diagnosis for one-click technician booking prefill
+    lastDiagnosedEscalation = data.escalation_details || null;
+
+    // Auto-readout if enabled
+    if (isTtsEnabled) {
+      speakText(data.reply);
+    }
   }
 
   function renderErrorMessage(text) {
@@ -374,21 +544,40 @@
   function renderWelcomeMessage() {
     const row = document.createElement('div');
     row.className = 'message-row assistant';
-    row.innerHTML = `
-      <div class="assistant-bubble">
-        <p><strong>أهلاً بك في "صَنعة"! 👋</strong></p>
-        <p>أنا مساعدك الذكي المتخصص في صيانة الأجهزة المنزلية والأعمال الفنية (غسالات، ثلاجات، كهرباء، سباكة، ودهانات).</p>
-        <p>أقدر أساعدك في تشخيص الأعطال، إعطائك خطوات فحص آمنة بنفسك، أو ترشيح فني معتمد لحجز موعده عبر المنصة.</p>
-        <div class="chat-action-card" style="margin-top: 10px;">
-          <span class="chat-action-pill">أمثلة تقدر تسألني عنها</span>
-          <div style="font-size: 13px; color: #cbd5e1; display: flex; flex-direction: column; gap: 6px; margin-top: 6px;">
-            <span style="cursor: pointer; text-decoration: underline;" onclick="document.getElementById('chatInput').value='الغسالة بتنزل مية ومش بتعصر'; document.getElementById('chatInput').focus();">• "الغسالة بتنزل مية ومش بتعصر"</span>
-            <span style="cursor: pointer; text-decoration: underline;" onclick="document.getElementById('chatInput').value='الثلاجة بتعمل صوت تكتكة والفريزر مبيجمدش'; document.getElementById('chatInput').focus();">• "الثلاجة بتعمل صوت تكتكة والفريزر مبيجمدش"</span>
-            <span style="cursor: pointer; text-decoration: underline;" onclick="document.getElementById('chatInput').value='إزاي أنضف فلتر الغسالة بأمان؟'; document.getElementById('chatInput').focus();">• "إزاي أنضف فلتر الغسالة بأمان؟"</span>
+
+    if (currentUserRole === 'worker') {
+      row.innerHTML = `
+        <div class="assistant-bubble">
+          <p><strong>أهلاً بك يا هندسة في "صَنعة برو"! 🛠️</strong></p>
+          <p>أنا مساعدك الفني الذكي المتقدم وزميلك في تشخيص وفحص الأعطال الميكانيكية والكهربائية، مراجعة كتالوجات الخدمة ومخططات الدوائر، وتجهيز تقرير الصيانة (Job Report).</p>
+          <div class="chat-action-card" style="margin-top: 10px;">
+            <span class="chat-action-pill" style="background: #d97706;">استفسارات فنية نموذجية</span>
+            <div style="font-size: 13px; color: #cbd5e1; display: flex; flex-direction: column; gap: 6px; margin-top: 6px;">
+              <span style="cursor: pointer; text-decoration: underline;" onclick="document.getElementById('chatInput').value='كود عطل E02 غسالة زانوسي وخطوات قياس الطلمبة بالأفوميتر'; document.getElementById('chatInput').focus();">• "كود عطل E02 غسالة زانوسي وخطوات قياس الطلمبة بالأفوميتر"</span>
+              <span style="cursor: pointer; text-decoration: underline;" onclick="document.getElementById('chatInput').value='مخطط دائرة إذابة الثلج وحساس الديفروست لثلاجة توشيبا'; document.getElementById('chatInput').focus();">• "مخطط دائرة إذابة الثلج وحساس الديفروست لثلاجة توشيبا"</span>
+              <span style="cursor: pointer; text-decoration: underline;" onclick="document.getElementById('chatInput').value='لخص لي أمر الشغل في تقرير صيانة بعد استبدال رولمان البلي والصليبة'; document.getElementById('chatInput').focus();">• "لخص لي أمر الشغل في تقرير صيانة بعد استبدال رولمان البلي والصليبة"</span>
+            </div>
           </div>
         </div>
-      </div>
-    `;
+      `;
+    } else {
+      row.innerHTML = `
+        <div class="assistant-bubble">
+          <p><strong>أهلاً بك في "صَنعة"! 👋</strong></p>
+          <p>أنا مساعدك الذكي المتخصص في صيانة الأجهزة المنزلية والأعمال الفنية (غسالات، ثلاجات، كهرباء، سباكة، ودهانات).</p>
+          <p>أقدر أساعدك في تشخيص الأعطال، إعطائك خطوات فحص آمنة بنفسك، أو ترشيح فني معتمد لحجز موعده عبر المنصة.</p>
+          <div class="chat-action-card" style="margin-top: 10px;">
+            <span class="chat-action-pill">أمثلة تقدر تسألني عنها</span>
+            <div style="font-size: 13px; color: #cbd5e1; display: flex; flex-direction: column; gap: 6px; margin-top: 6px;">
+              <span style="cursor: pointer; text-decoration: underline;" onclick="document.getElementById('chatInput').value='الغسالة بتنزل مية ومش بتعصر'; document.getElementById('chatInput').focus();">• "الغسالة بتنزل مية ومش بتعصر"</span>
+              <span style="cursor: pointer; text-decoration: underline;" onclick="document.getElementById('chatInput').value='الثلاجة بتعمل صوت تكتكة والفريزر مبيجمدش'; document.getElementById('chatInput').focus();">• "الثلاجة بتعمل صوت تكتكة والفريزر مبيجمدش"</span>
+              <span style="cursor: pointer; text-decoration: underline;" onclick="document.getElementById('chatInput').value='إزاي أنضف فلتر الغسالة بأمان؟'; document.getElementById('chatInput').focus();">• "إزاي أنضف فلتر الغسالة بأمان؟"</span>
+            </div>
+          </div>
+        </div>
+      `;
+    }
+
     chatMessagesEl.appendChild(row);
   }
 
@@ -692,6 +881,9 @@
 
       listContainer.innerHTML = data.documents
         .map((doc) => {
+          const aud = doc.audience || 'shared';
+          const audLabel = aud === 'worker' ? 'فني فقط 🛠️' : (aud === 'customer' ? 'عميل 👤' : 'مشترك 🌐');
+          const audienceTag = `<span class="doc-tag doc-tag-audience audience-${escapeHtml(aud)}">${audLabel}</span>`;
           const brandTag = doc.brand ? `<span class="doc-tag">${escapeHtml(doc.brand)}</span>` : '';
           const categoryTag = doc.category ? `<span class="doc-tag">${escapeHtml(doc.category)}</span>` : '';
           const modelTag = doc.model ? `<span class="doc-tag">${escapeHtml(doc.model)}</span>` : '';
@@ -703,6 +895,7 @@
               <div class="doc-info">
                 <div class="doc-name">📄 ${escapeHtml(doc.filename)}</div>
                 <div class="doc-meta">
+                  ${audienceTag}
                   ${brandTag}
                   ${categoryTag}
                   ${modelTag}
@@ -804,6 +997,10 @@
     if (brandInput && brandInput.value.trim()) formData.append('brand', brandInput.value.trim());
     if (modelInput && modelInput.value.trim()) formData.append('model', modelInput.value.trim());
     if (applianceTypeInput && applianceTypeInput.value.trim()) formData.append('appliance_type', applianceTypeInput.value.trim());
+    const audienceInput = document.getElementById('manualAudience');
+    if (audienceInput && audienceInput.value) {
+      formData.append('audience', audienceInput.value);
+    }
 
     // UI Loading state
     submitBtn.disabled = true;
@@ -918,6 +1115,384 @@
     el.textContent = msg;
     el.className = `status-msg ${type}`;
     el.style.display = 'block';
+  }
+
+  // =========================================================================
+  // Image & Vision Handling (Part 3)
+  // =========================================================================
+
+  function setupImageUpload() {
+    const uploadBtn = document.getElementById('imageUploadBtn');
+    const fileInput = document.getElementById('chatImageInput');
+    const removeBtn = document.getElementById('removeImageBtn');
+
+    if (uploadBtn && fileInput) {
+      uploadBtn.addEventListener('click', () => fileInput.click());
+
+      fileInput.addEventListener('change', () => {
+        if (!fileInput.files || fileInput.files.length === 0) return;
+        const file = fileInput.files[0];
+
+        if (file.size > 10 * 1024 * 1024) {
+          alert('حجم الصورة كبير جداً (الحد الأقصى 10 ميجابايت).');
+          fileInput.value = '';
+          return;
+        }
+
+        const reader = new FileReader();
+        reader.onload = (e) => {
+          currentImageDataUrl = e.target.result;
+          currentImageMimeType = file.type || 'image/jpeg';
+          renderImagePreview(file.name, currentImageDataUrl);
+        };
+        reader.readAsDataURL(file);
+      });
+    }
+
+    if (removeBtn) {
+      removeBtn.addEventListener('click', clearImagePreview);
+    }
+  }
+
+  function renderImagePreview(filename, dataUrl) {
+    const previewContainer = document.getElementById('imagePreviewContainer');
+    const previewImg = document.getElementById('imagePreviewImg');
+    const previewName = document.getElementById('imagePreviewName');
+
+    if (previewContainer && previewImg && previewName) {
+      previewImg.src = dataUrl;
+      previewName.textContent = filename || 'صورة العطل المرفقة';
+      previewContainer.style.display = 'flex';
+      scrollToBottom();
+    }
+  }
+
+  function clearImagePreview() {
+    currentImageDataUrl = null;
+    currentImageMimeType = null;
+    const fileInput = document.getElementById('chatImageInput');
+    if (fileInput) fileInput.value = '';
+    const previewContainer = document.getElementById('imagePreviewContainer');
+    if (previewContainer) previewContainer.style.display = 'none';
+  }
+
+  // =========================================================================
+  // Voice Recording & Speech Recognition (Part 2)
+  // =========================================================================
+
+  function setupVoiceRecording() {
+    const recordBtn = document.getElementById('voiceRecordBtn');
+    const stopBtn = document.getElementById('cancelVoiceBtn');
+    const statusEl = document.getElementById('voiceRecordingStatus');
+    const statusTextEl = document.getElementById('voiceStatusText');
+
+    const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
+
+    if (!SpeechRecognition) {
+      if (recordBtn) {
+        recordBtn.title = 'خاصية الإملاء الصوتي غير مدعومة في هذا المتصفح';
+        recordBtn.addEventListener('click', () => {
+          alert('خاصية التعرف على الصوت غير مدعومة في هذا المتصفح حالياً. يمكنك استخدام متصفح Chrome أو كتابة رسالتك نصياً.');
+        });
+      }
+      return;
+    }
+
+    try {
+      speechRecognitionInstance = new SpeechRecognition();
+      speechRecognitionInstance.continuous = false;
+      speechRecognitionInstance.interimResults = true;
+      speechRecognitionInstance.lang = 'ar-EG'; // Egyptian Arabic default
+
+      speechRecognitionInstance.onstart = () => {
+        isRecordingVoice = true;
+        if (statusEl) statusEl.style.display = 'flex';
+        if (statusTextEl) statusTextEl.textContent = 'جاري الاستماع لصوتك... تحدث الآن (مصري / عربي / إنجليزي)';
+        if (recordBtn) recordBtn.style.color = '#ef4444';
+      };
+
+      speechRecognitionInstance.onresult = (event) => {
+        let transcript = '';
+        for (let i = event.resultIndex; i < event.results.length; ++i) {
+          transcript += event.results[i][0].transcript;
+        }
+        if (transcript.trim()) {
+          chatInputEl.value = transcript;
+          chatInputEl.dispatchEvent(new Event('input'));
+        }
+      };
+
+      speechRecognitionInstance.onerror = (event) => {
+        console.warn('Speech recognition error:', event.error);
+        if (event.error === 'not-allowed') {
+          alert('يرجى السماح بصلاحية الميكروفون من إعدادات المتصفح لاستخدام الإملاء الصوتي.');
+        }
+        stopVoiceRecording();
+      };
+
+      speechRecognitionInstance.onend = () => {
+        stopVoiceRecording();
+      };
+
+      if (recordBtn) {
+        recordBtn.addEventListener('click', () => {
+          if (isRecordingVoice) {
+            stopVoiceRecording();
+          } else {
+            try {
+              speechRecognitionInstance.start();
+            } catch (err) {
+              console.warn('Speech start error:', err);
+              stopVoiceRecording();
+            }
+          }
+        });
+      }
+
+      if (stopBtn) {
+        stopBtn.addEventListener('click', stopVoiceRecording);
+      }
+
+    } catch (e) {
+      console.warn('SpeechRecognition initialization error:', e);
+    }
+  }
+
+  function stopVoiceRecording() {
+    isRecordingVoice = false;
+    const statusEl = document.getElementById('voiceRecordingStatus');
+    const recordBtn = document.getElementById('voiceRecordBtn');
+    if (statusEl) statusEl.style.display = 'none';
+    if (recordBtn) recordBtn.style.color = '';
+    if (speechRecognitionInstance) {
+      try {
+        speechRecognitionInstance.stop();
+      } catch (_) {}
+    }
+  }
+
+  // =========================================================================
+  // Text-To-Speech (TTS) Voice Output (Part 2)
+  // =========================================================================
+
+  function setupTTSControls() {
+    const ttsToggle = document.getElementById('ttsToggleBtn');
+    const ttsLabel = document.getElementById('ttsToggleLabel');
+
+    // Sync initial state with JS variable
+    if (ttsToggle) {
+      if (isTtsEnabled) {
+        ttsToggle.classList.add('active');
+        if (ttsLabel) ttsLabel.textContent = 'الصوت مفعّل';
+      } else {
+        ttsToggle.classList.remove('active');
+        if (ttsLabel) ttsLabel.textContent = 'الصوت معطّل';
+      }
+
+      ttsToggle.addEventListener('click', () => {
+        isTtsEnabled = !isTtsEnabled;
+        if (isTtsEnabled) {
+          ttsToggle.classList.add('active');
+          if (ttsLabel) ttsLabel.textContent = 'الصوت مفعّل';
+        } else {
+          ttsToggle.classList.remove('active');
+          if (ttsLabel) ttsLabel.textContent = 'الصوت معطّل';
+          if ('speechSynthesis' in window) {
+            window.speechSynthesis.cancel();
+          }
+        }
+      });
+    }
+  }
+
+  function speakText(text, btnEl = null) {
+    if (!('speechSynthesis' in window)) return;
+
+    window.speechSynthesis.cancel();
+    if (!text || !text.trim()) return;
+
+    // Remove markdown symbols and emojis for cleaner speech
+    const cleanSpeech = text
+      .replace(/[#\*`_~>\[\]\(\)]/g, ' ')
+      .replace(/https?:\/\/\S+/g, '')
+      .replace(/[\u{1F300}-\u{1F9FF}]/gu, '')
+      .trim();
+
+    const utterance = new SpeechSynthesisUtterance(cleanSpeech);
+    utterance.lang = isTextEnglish(text) ? 'en-US' : 'ar-EG';
+    utterance.rate = 1.0;
+    utterance.pitch = 1.0;
+
+    if (btnEl) btnEl.classList.add('playing');
+
+    utterance.onend = () => {
+      if (btnEl) btnEl.classList.remove('playing');
+    };
+    utterance.onerror = () => {
+      if (btnEl) btnEl.classList.remove('playing');
+    };
+
+    window.speechSynthesis.speak(utterance);
+  }
+
+  window.sanaaSpeakMessage = function (btn, text) {
+    if ('speechSynthesis' in window && window.speechSynthesis.speaking) {
+      window.speechSynthesis.cancel();
+      if (btn) btn.classList.remove('playing');
+      return;
+    }
+    speakText(text, btn);
+  };
+
+  // =========================================================================
+  // Technician Booking Modal & Integration (Part 8)
+  // =========================================================================
+
+  function setupBookingModal() {
+    const modal = document.getElementById('bookingModal');
+    const closeBtn = document.getElementById('closeBookingModalBtn');
+    const form = document.getElementById('technicianBookingForm');
+
+    if (closeBtn && modal) {
+      closeBtn.addEventListener('click', () => {
+        modal.style.display = 'none';
+      });
+
+      modal.addEventListener('click', (e) => {
+        if (e.target === modal) modal.style.display = 'none';
+      });
+    }
+
+    if (form) {
+      form.addEventListener('submit', handleBookingSubmit);
+    }
+  }
+
+  window.sanaaOpenBookingModal = function (pathway) {
+    const modal = document.getElementById('bookingModal');
+    const urgencySelect = document.getElementById('bookingUrgency');
+    const categorySelect = document.getElementById('bookingCategory');
+    const descTextarea = document.getElementById('bookingProblemDesc');
+    const statusMsg = document.getElementById('bookingStatusMsg');
+
+    if (!modal) return;
+    if (statusMsg) statusMsg.style.display = 'none';
+
+    if (urgencySelect) {
+      urgencySelect.value = pathway === 'EMERGENCY_MAINTENANCE' ? 'EMERGENCY_MAINTENANCE' : 'STANDARD';
+    }
+
+    // Prefill category and problem summary from latest AI diagnosis
+    if (lastDiagnosedEscalation) {
+      if (categorySelect && lastDiagnosedEscalation.category) {
+        categorySelect.value = lastDiagnosedEscalation.category;
+      }
+      if (descTextarea && lastDiagnosedEscalation.reported_symptoms) {
+        const symptoms = lastDiagnosedEscalation.reported_symptoms.join('، ');
+        const brand = lastDiagnosedEscalation.appliance_brand ? `ماركة: ${lastDiagnosedEscalation.appliance_brand}` : '';
+        const model = lastDiagnosedEscalation.appliance_model ? `موديل: ${lastDiagnosedEscalation.appliance_model}` : '';
+        descTextarea.value = [brand, model, symptoms ? `الأعراض: ${symptoms}` : ''].filter(Boolean).join(' | ');
+      }
+    }
+
+    modal.style.display = 'flex';
+  };
+
+  async function handleBookingSubmit(e) {
+    e.preventDefault();
+    const nameInput = document.getElementById('bookingCustomerName');
+    const phoneInput = document.getElementById('bookingPhoneNumber');
+    const govSelect = document.getElementById('bookingGovernorate');
+    const districtInput = document.getElementById('bookingCityDistrict');
+    const addressInput = document.getElementById('bookingAddressLine');
+    const categorySelect = document.getElementById('bookingCategory');
+    const urgencySelect = document.getElementById('bookingUrgency');
+    const descTextarea = document.getElementById('bookingProblemDesc');
+    const preferredDateInput = document.getElementById('bookingPreferredDate');
+    const preferredTimeSelect = document.getElementById('bookingPreferredTime');
+    const statusMsg = document.getElementById('bookingStatusMsg');
+    const submitBtn = document.getElementById('submitBookingBtn');
+    const btnText = document.getElementById('bookingBtnText');
+    const spinner = document.getElementById('bookingSpinner');
+
+    if (!nameInput || !phoneInput || !addressInput) return;
+
+    submitBtn.disabled = true;
+    btnText.textContent = 'جاري إرسال طلب الفني...';
+    if (spinner) spinner.style.display = 'inline-block';
+    if (statusMsg) statusMsg.style.display = 'none';
+
+    try {
+      const payload = {
+        session_id: currentSessionId,
+        customer_name: nameInput.value.trim(),
+        phone_number: phoneInput.value.trim(),
+        governorate: govSelect ? govSelect.value : 'القاهرة',
+        city_district: districtInput.value.trim(),
+        address_line: addressInput.value.trim(),
+        category: categorySelect ? categorySelect.value : 'GENERAL_MAINTENANCE',
+        urgency: urgencySelect ? urgencySelect.value : 'STANDARD',
+        appliance_brand: lastDiagnosedEscalation ? lastDiagnosedEscalation.appliance_brand : null,
+        appliance_model: lastDiagnosedEscalation ? lastDiagnosedEscalation.appliance_model : null,
+        problem_description: descTextarea.value.trim() || 'طلب صيانة منزلية عبر صَنعة',
+        preferred_date: (preferredDateInput && preferredDateInput.value) ? preferredDateInput.value : null,
+        preferred_time_slot: (preferredTimeSelect && preferredTimeSelect.value) ? preferredTimeSelect.value : null,
+      };
+
+      const response = await fetch(API_BOOKING_URL, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'Accept': 'application/json',
+        },
+        body: JSON.stringify(payload),
+      });
+
+      const data = await response.json();
+
+      if (!response.ok) {
+        throw new Error(data.detail || 'تعذر تسجيل طلب الحجز حالياً.');
+      }
+
+      showStatus(
+        statusMsg,
+        `✅ ${escapeHtml(data.message)} (رقم الطلب: ${escapeHtml(data.booking_id)} - التخصص: ${escapeHtml(data.assigned_specialist_type)} - موعد الوصول التقديري: ${escapeHtml(data.estimated_arrival_window)})`,
+        'success'
+      );
+
+      // Render a confirmation banner in the chat stream
+      const confirmRow = document.createElement('div');
+      confirmRow.className = 'message-row assistant';
+      confirmRow.innerHTML = `
+        <div class="assistant-bubble" style="background-color: #064e3b; border: 1px solid #059669;">
+          <div style="font-weight: 700; font-size: 14px; margin-bottom: 6px;">
+            🎉 تم تسجيل طلب حجز الفني المعتمد بنجاح!
+          </div>
+          <div style="font-size: 13px; line-height: 1.6;">
+            <div><strong>كود الحجز:</strong> ${escapeHtml(data.booking_id)}</div>
+            <div><strong>التخصص:</strong> ${escapeHtml(data.assigned_specialist_type)}</div>
+            <div><strong>الوصول المتوقع:</strong> ${escapeHtml(data.estimated_arrival_window)}</div>
+            <div><strong>العميل:</strong> ${escapeHtml(data.customer_name)} (${escapeHtml(data.phone_number)})</div>
+            <div style="margin-top: 6px; color: #a7f3d0; font-size: 12px;">${escapeHtml(data.safety_advisory || '')}</div>
+          </div>
+        </div>
+      `;
+      chatMessagesEl.appendChild(confirmRow);
+      scrollToBottom();
+
+      setTimeout(() => {
+        const modal = document.getElementById('bookingModal');
+        if (modal) modal.style.display = 'none';
+      }, 3000);
+
+    } catch (err) {
+      console.error('Booking submission error:', err);
+      showStatus(statusMsg, err.message, 'error');
+    } finally {
+      submitBtn.disabled = false;
+      btnText.textContent = 'تأكيد إرسال طلب الفني 🚀';
+      if (spinner) spinner.style.display = 'none';
+    }
   }
 
   // Run on DOM ready

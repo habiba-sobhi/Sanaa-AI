@@ -49,6 +49,7 @@ class Passage:
     brand: Optional[str] = None
     appliance_type: Optional[str] = None
     model: Optional[str] = None
+    audience: Optional[str] = "shared"
 
 
 @dataclass
@@ -61,6 +62,7 @@ class RetrievedPassage:
     score: float
     category: Optional[str] = None
     brand: Optional[str] = None
+    audience: Optional[str] = "shared"
 
 
 @dataclass
@@ -75,6 +77,7 @@ class DocumentRecord:
     page_count: int
     passage_count: int
     ingested_at: str
+    audience: Optional[str] = "shared"
 
 
 # ---------------------------------------------------------------------------
@@ -157,9 +160,46 @@ class DocumentIngester:
                     brand=meta.get("brand"),
                     appliance_type=meta.get("appliance_type"),
                     model=meta.get("model"),
+                    audience=meta.get("audience", "shared") or "shared",
                 ))
 
         if not passages:
+            # Attempt optional OCR for scanned PDFs if pytesseract and Pillow are available
+            try:
+                import pytesseract
+                from PIL import Image
+
+                ocr_passages: List[Passage] = []
+                for page_num, page in enumerate(reader.pages, start=1):
+                    page_text_parts = []
+                    if hasattr(page, "images"):
+                        for img_file in page.images:
+                            try:
+                                pil_img = Image.open(io.BytesIO(img_file.data))
+                                extracted = pytesseract.image_to_string(pil_img, lang="ara+eng")
+                                if extracted.strip():
+                                    page_text_parts.append(extracted.strip())
+                            except Exception:
+                                continue
+                    if page_text_parts:
+                        full_page = _clean_text(" ".join(page_text_parts))
+                        for chunk in _chunk_text(full_page):
+                            ocr_passages.append(Passage(
+                                doc_id=doc_id,
+                                filename=filename,
+                                page=page_num,
+                                text=chunk,
+                                category=meta.get("category"),
+                                brand=meta.get("brand"),
+                                appliance_type=meta.get("appliance_type"),
+                                model=meta.get("model"),
+                                audience=meta.get("audience", "shared") or "shared",
+                            ))
+                if ocr_passages:
+                    return ocr_passages
+            except Exception as ocr_err:
+                logger.info(f"Optional OCR skipped or unavailable: {ocr_err}")
+
             raise ValueError(f"No extractable text found in PDF: {filename}")
 
         return passages
@@ -197,6 +237,7 @@ class DocumentIngester:
                 brand=meta.get("brand"),
                 appliance_type=meta.get("appliance_type"),
                 model=meta.get("model"),
+                audience=meta.get("audience", "shared") or "shared",
             ))
 
         return passages
@@ -311,6 +352,7 @@ class KnowledgeRetriever:
         top_k: int = 3,
         brand_filter: Optional[str] = None,
         model_filter: Optional[str] = None,
+        audience_filter: Optional[str] = None,
     ) -> List[RetrievedPassage]:
         """Retrieve the most relevant passages for query.
 
@@ -319,6 +361,7 @@ class KnowledgeRetriever:
             top_k: Maximum number of results to return.
             brand_filter: Prefer passages from docs tagged with this brand.
             model_filter: Prefer passages from docs tagged with this model.
+            audience_filter: Filter results by audience ('customer', 'worker', or 'shared').
 
         Returns:
             List of RetrievedPassage, sorted by relevance, score > threshold.
@@ -329,24 +372,40 @@ class KnowledgeRetriever:
         try:
             from sklearn.metrics.pairwise import cosine_similarity
             import numpy as np
+            from app.core.arabic_nlp import expand_maintenance_query, extract_error_codes
 
-            query_vec = self._vectorizer.transform([query])
+            # 1. Expand query with Egyptian dialect synonyms, brands, and error codes
+            expanded_query = expand_maintenance_query(query)
+            effective_query = f"{query} {expanded_query}".strip()
+
+            query_vec = self._vectorizer.transform([effective_query])
             scores = cosine_similarity(query_vec, self._tfidf_matrix).flatten()
 
-            # Boost passages whose metadata matches brand/model filters
+            # 2. Boost passages containing explicit error codes extracted from query
+            error_codes = extract_error_codes(query)
+            if error_codes:
+                for i, p in enumerate(self._passages):
+                    p_text_upper = p.text.upper()
+                    for ec in error_codes:
+                        if ec in p_text_upper:
+                            scores[i] = min(1.0, scores[i] + 0.20)
+
+            # 3. Boost passages whose metadata matches brand/model filters
             if brand_filter or model_filter:
                 brand_lower = brand_filter.lower() if brand_filter else ""
                 model_lower = model_filter.lower() if model_filter else ""
                 for i, p in enumerate(self._passages):
-                    if brand_lower and p.brand and brand_lower in p.brand.lower():
+                    if brand_lower and p.brand and (brand_lower in p.brand.lower() or p.brand.lower() in brand_lower):
                         scores[i] = min(1.0, scores[i] + 0.15)
-                    if model_lower and p.model and model_lower in p.model.lower():
+                    if model_lower and p.model and (model_lower in p.model.lower() or p.model.lower() in model_lower):
                         scores[i] = min(1.0, scores[i] + 0.10)
 
-            top_indices = np.argsort(scores)[::-1][:top_k * 3]  # extra candidates pre-filter
+            top_indices = np.argsort(scores)[::-1][:top_k * 4]  # extra candidates pre-filter
 
             results: List[RetrievedPassage] = []
             seen_texts: set = set()
+            aud_filter = str(audience_filter).lower().strip() if audience_filter else None
+
             for idx in top_indices:
                 if len(results) >= top_k:
                     break
@@ -354,6 +413,17 @@ class KnowledgeRetriever:
                 if score < _MIN_SCORE:
                     continue
                 passage = self._passages[idx]
+
+                # Audience isolation check
+                if aud_filter:
+                    passage_aud = (getattr(passage, "audience", None) or "shared").lower().strip()
+                    if aud_f == "customer" if False else (aud_filter == "customer" and passage_aud not in ("shared", "customer")):
+                        continue
+                    elif aud_filter == "worker" and passage_aud not in ("shared", "worker"):
+                        continue
+                    elif aud_filter == "shared" and passage_aud != "shared":
+                        continue
+
                 # Deduplicate identical text snippets
                 sig = passage.text[:80]
                 if sig in seen_texts:
@@ -367,6 +437,7 @@ class KnowledgeRetriever:
                     score=score,
                     category=passage.category,
                     brand=passage.brand,
+                    audience=getattr(passage, "audience", "shared") or "shared",
                 ))
 
             return results
@@ -429,7 +500,14 @@ class KnowledgeRetriever:
             self._vectorizer = payload.get("vectorizer")
             self._tfidf_matrix = payload.get("tfidf_matrix")
             raw_passages = payload.get("passages", [])
-            self._passages = [Passage(**p) for p in raw_passages]
+            clean_passages = []
+            for p in raw_passages:
+                if not isinstance(p, dict):
+                    continue
+                if "audience" not in p or p["audience"] is None:
+                    p["audience"] = "shared"
+                clean_passages.append(Passage(**p))
+            self._passages = clean_passages
             logger.info(f"TF-IDF index loaded: {len(self._passages)} passages")
         except Exception as exc:
             logger.warning(f"Could not load TF-IDF index (will rebuild): {exc}")
@@ -453,9 +531,14 @@ class KnowledgeRetriever:
         try:
             with open(self.documents_json, "r", encoding="utf-8") as f:
                 data = json.load(f)
-            self._doc_records = {
-                doc_id: DocumentRecord(**rec) for doc_id, rec in data.items()
-            }
+            clean_records = {}
+            for doc_id, rec in data.items():
+                if not isinstance(rec, dict):
+                    continue
+                if "audience" not in rec or rec["audience"] is None:
+                    rec["audience"] = "shared"
+                clean_records[doc_id] = DocumentRecord(**rec)
+            self._doc_records = clean_records
             logger.info(f"Loaded {len(self._doc_records)} document records")
         except Exception as exc:
             logger.warning(f"Could not load documents.json: {exc}")
