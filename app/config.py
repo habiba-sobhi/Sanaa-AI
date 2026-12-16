@@ -12,7 +12,7 @@ class Settings(BaseSettings):
     """Application runtime settings."""
 
     # App meta
-    APP_NAME: str = "Sanaa AI Service"
+    APP_NAME: str = "Herfawy AI Service"
     APP_ENV: Literal["development", "production", "testing"] = "development"
     DEBUG: bool = True
     PORT: int = 8000
@@ -21,6 +21,10 @@ class Settings(BaseSettings):
     LLM_PROVIDER: str = "gemini"
     GEMINI_API_KEY: str = ""
     GEMINI_MODEL: str = "gemini-flash-lite-latest"
+    GEMINI_FALLBACK_MODEL: str = "gemini-3.1-flash-lite"
+    GEMINI_TIMEOUT_MS: int = 12000
+    GEMINI_RETRY_ATTEMPTS: int = 2
+    GEMINI_MAX_OUTPUT_TOKENS: int = 1200
 
     # Chat & Safety
     MAX_HISTORY_TURNS: int = 10
@@ -37,6 +41,11 @@ class Settings(BaseSettings):
     # unless validated through a trusted backend service-to-service credential.
     DEMO_MODE: bool = True
     BACKEND_SERVICE_KEY: Optional[str] = None
+
+    # Optional Remote Colab VoiceTut-TTS (Abdullah) for Egyptian Arabic
+    COLAB_TTS_URL: Optional[str] = None
+    COLAB_TTS_TOKEN: Optional[str] = None
+    COLAB_TTS_TIMEOUT_SECONDS: float = 15.0
 
     # Emergency Contacts Configuration
     DEFAULT_REGION: str = "EG"

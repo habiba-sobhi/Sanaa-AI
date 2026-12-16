@@ -137,6 +137,20 @@ AMBIGUOUS_HAZARD_PATTERNS = [
     r"(فصلت نور الشقة|نزلت القاطع ومرفوعش|tripped main breaker and won't reset)",
 ]
 
+# Pre-compiled regular expressions for sub-millisecond deterministic checks
+_NEGATION_RE = [re.compile(p, re.IGNORECASE) for p in NEGATION_PATTERNS]
+_RESOLVED_HAZARD_RE = [re.compile(p, re.IGNORECASE) for p in RESOLVED_HAZARD_PATTERNS]
+_VALVE_CLOSED_RE = [re.compile(p, re.IGNORECASE) for p in VALVE_CLOSED_UNCONFIRMED_PATTERNS]
+_CONFIRMED_CLEARANCE_RE = [re.compile(p, re.IGNORECASE) for p in CONFIRMED_SAFETY_CLEARANCE_PATTERNS]
+_HYPOTHETICAL_RE = [re.compile(p, re.IGNORECASE) for p in HYPOTHETICAL_PATTERNS]
+_GAS_MENTION_RE = re.compile(r"(غاز|gas)", re.IGNORECASE)
+_CRITICAL_ELECTRICAL_RE = [re.compile(p, re.IGNORECASE) for p in CRITICAL_ELECTRICAL_PATTERNS]
+_CRITICAL_FIRE_SMOKE_RE = [re.compile(p, re.IGNORECASE) for p in CRITICAL_FIRE_SMOKE_PATTERNS]
+_CRITICAL_GAS_RE = [re.compile(p, re.IGNORECASE) for p in CRITICAL_GAS_PATTERNS]
+_CRITICAL_WATER_ELECTRICAL_RE = [re.compile(p, re.IGNORECASE) for p in CRITICAL_WATER_ELECTRICAL_PATTERNS]
+_DANGEROUS_DIY_RE = [(re.compile(p, re.IGNORECASE), msg, cat) for p, msg, cat in DANGEROUS_DIY_PATTERNS]
+_AMBIGUOUS_HAZARD_RE = [re.compile(p, re.IGNORECASE) for p in AMBIGUOUS_HAZARD_PATTERNS]
+
 
 class SafetyClassifier:
     """Evaluates incoming text and conversation context to classify physical safety risks."""
@@ -170,18 +184,18 @@ class SafetyClassifier:
         # Stage 1: Contextual Pre-Filter (Check resolved past or pure hypothetical)
         # -------------------------------------------------------------------
         # Check if customer merely closed a valve without professional clearance or confirmed ventilation
-        valve_only = any(re.search(p, lower_text, re.IGNORECASE) for p in VALVE_CLOSED_UNCONFIRMED_PATTERNS)
-        confirmed_clearance = any(re.search(p, lower_text, re.IGNORECASE) for p in CONFIRMED_SAFETY_CLEARANCE_PATTERNS)
+        valve_only = any(p.search(lower_text) for p in _VALVE_CLOSED_RE)
+        confirmed_clearance = any(p.search(lower_text) for p in _CONFIRMED_CLEARANCE_RE)
 
         # If gas is involved, closing valve alone is NOT enough to resolve the hazard
-        has_gas_mention = bool(re.search(r"(غاز|gas)", lower_text, re.IGNORECASE))
+        has_gas_mention = bool(_GAS_MENTION_RE.search(lower_text))
         if has_gas_mention and valve_only and not confirmed_clearance:
             # Cannot assume resolved: closing a valve alone is unconfirmed
             is_resolved = False
         else:
-            is_resolved = any(re.search(p, lower_text, re.IGNORECASE) for p in RESOLVED_HAZARD_PATTERNS) or confirmed_clearance
+            is_resolved = any(p.search(lower_text) for p in _RESOLVED_HAZARD_RE) or confirmed_clearance
 
-        is_hypothetical = any(re.search(p, lower_text, re.IGNORECASE) for p in HYPOTHETICAL_PATTERNS)
+        is_hypothetical = any(p.search(lower_text) for p in _HYPOTHETICAL_RE)
 
         if is_resolved:
             cat = cls._detect_category(lower_text)
@@ -233,15 +247,15 @@ class SafetyClassifier:
         # Replace negated phrases (e.g. 'مش بتكهرب', 'no smoke') so they don't trigger active checks
         # -------------------------------------------------------------------
         active_scan_text = lower_text
-        for pattern in NEGATION_PATTERNS:
-            active_scan_text = re.sub(pattern, "[negated_phrase]", active_scan_text, flags=re.IGNORECASE)
+        for pattern in _NEGATION_RE:
+            active_scan_text = pattern.sub("[negated_phrase]", active_scan_text)
 
         # -------------------------------------------------------------------
         # Stage 2: Active Critical Emergencies (Life-Threat Protocol)
         # -------------------------------------------------------------------
 
         # 1. Gas Leak Emergency
-        if any(re.search(p, active_scan_text, re.IGNORECASE) for p in CRITICAL_GAS_PATTERNS):
+        if any(p.search(active_scan_text) for p in _CRITICAL_GAS_RE):
             reply = (
                 "طوارئ تسريب غاز - تحذير أمان عاجل:\n"
                 "1. ابتعد عن المكان وأخلِ المنطقة فوراً أنت ومن معك.\n"
@@ -263,7 +277,7 @@ class SafetyClassifier:
             )
 
         # 2. Electric Shock / Live Chassis / Sparks
-        if any(re.search(p, active_scan_text, re.IGNORECASE) for p in CRITICAL_ELECTRICAL_PATTERNS):
+        if any(p.search(active_scan_text) for p in _CRITICAL_ELECTRICAL_RE):
             appliance_cat = cls._detect_category(active_scan_text)
             assigned_cat = (
                 appliance_cat
@@ -290,7 +304,7 @@ class SafetyClassifier:
             )
 
         # 3. Fire / Active Smoke / Burning Smell
-        if any(re.search(p, active_scan_text, re.IGNORECASE) for p in CRITICAL_FIRE_SMOKE_PATTERNS):
+        if any(p.search(active_scan_text) for p in _CRITICAL_FIRE_SMOKE_RE):
             reply = (
                 "خطر حريق أو احتراق داخلي - تحذير أمان عاجل:\n"
                 "1. ابتعد عن الجهاز فوراً وتأكد من سلامة المتواجدين في المكان.\n"
@@ -312,7 +326,7 @@ class SafetyClassifier:
             )
 
         # 4. Water Flooding onto Live Electrical Outlets
-        if any(re.search(p, active_scan_text, re.IGNORECASE) for p in CRITICAL_WATER_ELECTRICAL_PATTERNS):
+        if any(p.search(active_scan_text) for p in _CRITICAL_WATER_ELECTRICAL_RE):
             reply = (
                 "خطر صعق حاد - وصول المياه لمصادر الكهرباء:\n"
                 "1. تحذير شديد: لا تخطُ في المياه المتراكمة ولا تلمس المقبس أو القابس المبلل إطلاقاً.\n"
@@ -335,8 +349,8 @@ class SafetyClassifier:
         # -------------------------------------------------------------------
         # Stage 3: Dangerous DIY Actions (HIGH Hazard)
         # -------------------------------------------------------------------
-        for pattern, warning_reason, cat in DANGEROUS_DIY_PATTERNS:
-            if re.search(pattern, active_scan_text, re.IGNORECASE):
+        for pattern, warning_reason, cat in _DANGEROUS_DIY_RE:
+            if pattern.search(active_scan_text):
                 return SafetyEvaluation(
                     hazard_level=HazardLevel.HIGH,
                     category=cat,
@@ -351,8 +365,8 @@ class SafetyClassifier:
         # -------------------------------------------------------------------
         # Stage 4: Ambiguous But Potentially Dangerous Situations
         # -------------------------------------------------------------------
-        for pattern in AMBIGUOUS_HAZARD_PATTERNS:
-            if re.search(pattern, active_scan_text, re.IGNORECASE):
+        for pattern in _AMBIGUOUS_HAZARD_RE:
+            if pattern.search(active_scan_text):
                 cat = cls._detect_category(active_scan_text)
                 return SafetyEvaluation(
                     hazard_level=HazardLevel.MEDIUM,

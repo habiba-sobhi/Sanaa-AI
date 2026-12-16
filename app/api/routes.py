@@ -4,7 +4,8 @@ import logging
 import os
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
-from fastapi import APIRouter, Depends, File, Form, Header, HTTPException, UploadFile
+from fastapi import APIRouter, Depends, File, Form, Header, HTTPException, Response, UploadFile
+from fastapi.responses import StreamingResponse
 
 from app.api.schemas import (
     BookingListResponse,
@@ -23,6 +24,7 @@ from app.api.schemas import (
     ResetSessionRequest,
     ResetSessionResponse,
     RetrievedPassageItem,
+    TTSRequest,
     UserRole,
 )
 from app.config import Settings, get_settings
@@ -41,6 +43,7 @@ from app.services.booking_service import (
 )
 from app.services.chat_service import ChatService
 from app.services.llm_service import GeminiLLMService, get_llm_service
+from app.services.tts_service import EdgeTTSService, TTSUnavailableError, get_tts_service
 
 logger = logging.getLogger(__name__)
 
@@ -115,6 +118,47 @@ def health_check(settings: Settings = Depends(get_settings)) -> HealthResponse:
     )
 
 
+def _resolve_validated_role(
+    request: ChatRequest,
+    settings: Settings,
+    x_backend_service_key: Optional[str],
+    x_sanaa_user_role: Optional[str],
+) -> UserRole:
+    """Enforce role authenticity boundary identically across standard and streaming chat."""
+    actual_settings = settings if isinstance(settings, Settings) else get_settings()
+    if actual_settings.DEMO_MODE:
+        return request.user_role
+
+    if not actual_settings.BACKEND_SERVICE_KEY:
+        raise HTTPException(
+            status_code=503,
+            detail="Production authentication service is not configured on this server.",
+        )
+    if not x_backend_service_key:
+        raise HTTPException(
+            status_code=401,
+            detail="Missing backend service key. Direct client calls without trusted backend credentials are forbidden in production.",
+        )
+    if x_backend_service_key != actual_settings.BACKEND_SERVICE_KEY:
+        raise HTTPException(
+            status_code=403,
+            detail="Invalid backend service key.",
+        )
+    if not x_sanaa_user_role:
+        raise HTTPException(
+            status_code=400,
+            detail="Missing required trusted header: X-Sanaa-User-Role.",
+        )
+    clean_role_header = x_sanaa_user_role.strip().lower()
+    try:
+        return UserRole(clean_role_header)
+    except ValueError:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Invalid verified role '{x_sanaa_user_role}'. Must be 'customer' or 'worker'.",
+        )
+
+
 @router.post(
     "/api/v1/chat",
     response_model=ChatResponse,
@@ -130,47 +174,12 @@ def chat_endpoint(
     x_sanaa_user_id: Optional[str] = Header(None, alias="X-Sanaa-User-Id"),
 ) -> ChatResponse:
     """Send user troubleshooting queries and receive structured guidance."""
-    # Enforce role authenticity boundary
-    actual_settings = settings if isinstance(settings, Settings) else get_settings()
-    if actual_settings.DEMO_MODE:
-        # Local development / graduation demonstration mode:
-        # Trust role specified in request payload (defaults to customer if omitted)
-        validated_role = request.user_role
-    else:
-        # Production mode:
-        # Never trust client-supplied role or user ID.
-        # Fail closed if backend-to-backend authentication is not configured.
-        if not actual_settings.BACKEND_SERVICE_KEY:
-            raise HTTPException(
-                status_code=503,
-                detail="Production authentication service is not configured on this server.",
-            )
-        if not x_backend_service_key:
-            raise HTTPException(
-                status_code=401,
-                detail="Missing backend service key. Direct client calls without trusted backend credentials are forbidden in production.",
-            )
-        if x_backend_service_key != actual_settings.BACKEND_SERVICE_KEY:
-            raise HTTPException(
-                status_code=403,
-                detail="Invalid backend service key.",
-            )
-        if not x_sanaa_user_role:
-            raise HTTPException(
-                status_code=400,
-                detail="Missing required trusted header: X-Sanaa-User-Role.",
-            )
-        clean_role_header = x_sanaa_user_role.strip().lower()
-        try:
-            validated_role = UserRole(clean_role_header)
-        except ValueError:
-            raise HTTPException(
-                status_code=400,
-                detail=f"Invalid verified role '{x_sanaa_user_role}'. Must be 'customer' or 'worker'.",
-            )
-
-    # Apply validated role to request
-    request.user_role = validated_role
+    request.user_role = _resolve_validated_role(
+        request=request,
+        settings=settings,
+        x_backend_service_key=x_backend_service_key,
+        x_sanaa_user_role=x_sanaa_user_role,
+    )
 
     try:
         return service.process_message(request)
@@ -179,6 +188,37 @@ def chat_endpoint(
             status_code=500,
             detail=f"An error occurred while processing the chat request: {str(e)}",
         )
+
+
+@router.post(
+    "/api/v1/chat/stream",
+    tags=["Chat"],
+    summary="Stream a message response from the Sana'a AI assistant via Server-Sent Events (SSE)",
+)
+def chat_stream_endpoint(
+    request: ChatRequest,
+    service: ChatService = Depends(get_chat_service),
+    settings: Settings = Depends(get_settings),
+    x_backend_service_key: Optional[str] = Header(None, alias="X-Backend-Service-Key"),
+    x_sanaa_user_role: Optional[str] = Header(None, alias="X-Sanaa-User-Role"),
+    x_sanaa_user_id: Optional[str] = Header(None, alias="X-Sanaa-User-Id"),
+) -> StreamingResponse:
+    """Stream troubleshooting guidance incrementally while preserving all safety, RAG, and role rules."""
+    request.user_role = _resolve_validated_role(
+        request=request,
+        settings=settings,
+        x_backend_service_key=x_backend_service_key,
+        x_sanaa_user_role=x_sanaa_user_role,
+    )
+
+    return StreamingResponse(
+        service.stream_message(request),
+        media_type="text/event-stream; charset=utf-8",
+        headers={
+            "Cache-Control": "no-cache",
+            "X-Accel-Buffering": "no",
+        },
+    )
 
 
 @router.get(
@@ -510,3 +550,58 @@ def list_session_bookings(
         bookings=bookings,
         total_count=len(bookings),
     )
+
+
+# ===========================================================================
+# Free Multilingual Text-to-Speech Endpoint (Phase B)
+# ===========================================================================
+
+@router.post(
+    "/api/v1/tts",
+    tags=["Voice"],
+    summary="Synthesize speech using free edge-tts neural voices",
+)
+async def synthesize_speech(
+    request: TTSRequest,
+    tts_service: EdgeTTSService = Depends(get_tts_service),
+) -> Response:
+    """Convert assistant text to MP3 audio via free edge-tts.
+
+    If the unofficial edge-tts endpoint fails or times out, returns HTTP 503
+    with X-TTS-Fallback: web-speech so the frontend seamlessly falls back to
+    the browser Web Speech API.
+    """
+    try:
+        if hasattr(type(tts_service), "synthesize_with_metadata"):
+            audio_bytes, detected_lang, voice_used, provider, media_type = await tts_service.synthesize_with_metadata(
+                text=request.text,
+                language=request.language,
+                voice_gender=request.voice_gender,
+                voice=request.voice,
+            )
+        else:
+            audio_bytes, detected_lang, voice_used = await tts_service.synthesize(
+                text=request.text,
+                language=request.language,
+                voice_gender=request.voice_gender,
+                voice=request.voice,
+            )
+            provider = "edge-tts"
+            media_type = "audio/mpeg"
+        return Response(
+            content=audio_bytes,
+            media_type=media_type,
+            headers={
+                "X-TTS-Provider": provider,
+                "X-TTS-Language": detected_lang,
+                "X-TTS-Voice": voice_used,
+                "Cache-Control": "no-store",
+            },
+        )
+    except TTSUnavailableError as exc:
+        logger.warning(f"TTS fallback triggered (edge-tts unavailable): {exc}")
+        raise HTTPException(
+            status_code=503,
+            detail="Free neural TTS temporarily unavailable; falling back to browser Web Speech API.",
+            headers={"X-TTS-Fallback": "web-speech"},
+        )

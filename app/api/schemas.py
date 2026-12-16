@@ -447,3 +447,30 @@ class BookingListResponse(BaseModel):
 
     bookings: List[BookingResponse] = Field(default_factory=list)
     total_count: int = 0
+
+
+# ===========================================================================
+# Free Multilingual Text-to-Speech Schema (Phase B)
+# ===========================================================================
+
+class TTSRequest(BaseModel):
+    """Request payload for zero-cost neural text-to-speech synthesis."""
+
+    text: str = Field(
+        ...,
+        min_length=1,
+        max_length=2500,
+        description="Assistant text to synthesize cleanly into speech",
+    )
+    language: Optional[str] = Field(
+        "auto",
+        description="Optional locale hint: auto, ar-EG, ar-SA, en-US, fr-FR, es-ES",
+    )
+    voice_gender: Optional[str] = Field(
+        "female",
+        description="Preferred voice gender ('female' or 'male')",
+    )
+    voice: Optional[str] = Field(
+        None,
+        description="Optional allowlisted voice short name (e.g. ar-EG-SalmaNeural, ar-EG-ShakirNeural)",
+    )
